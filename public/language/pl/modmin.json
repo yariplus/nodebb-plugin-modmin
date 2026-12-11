@@ -5,9 +5,9 @@
   "new_subcategory": "Stwórz Podkategorię",
   "delete_category": "Usuń Kategorię",
   "category_icon": "Obrazek Kategorii",
-  "assign_group": "Przypisz grupę <small>Sprawi, że kategoria będzie dostępna tylko dla tej grupy</small>",
-  "show_badge": "Pokaż Etykietę <small>Ustawienia etykiet przypisanych do grupy.</small>",
-  "assign_owner": "Przypisz Właściciela <small>Wybrany użytkownik będzie mógł zarządzać kategorią i grupą.</small>",
+  "assign_group": "Przypisz grupę",
+  "show_badge": "Pokaż Etykietę",
+  "assign_owner": "Przypisz Właściciela",
   "category_edited": "Kategoria Zmienione!",
   "subcategory_added": "Podkategoria Dodana!",
   "group_created": "Grupa Stworzona!",
@@ -32,5 +32,7 @@
   "add_category": "Stwórz Kategorię",
   "category_added": "Kategoria Dodana!",
   "awaiting_approval": "Oczekuje obecnie na akceprację przez administratora.",
-  "new_category": "Nowa kategoria %1 (id: %2) oczekuje na weryfikację"
+  "new_category": "Nowa kategoria %1 (id: %2) oczekuje na weryfikację",
+  "assign_group_help": "Sprawi, że kategoria będzie dostępna tylko dla tej grupy",
+  "assign_owner_help": "Wybrany użytkownik będzie mógł zarządzać kategorią i grupą."
 }
