@@ -4,9 +4,9 @@
   "edit_category": "Kategorie bearbeiten",
   "new_subcategory": "Unterkategorie erstellen",
   "category_icon": "Kategorie Icon",
-  "assign_group": "Gruppe zuweisen <small>Dadurch wird der Zugang der Kategorie auf Gruppenmitglieder beschränkt.</small>",
-  "show_badge": "Abzeiche anzeigen <small>Abzeichen Einstellung für zugewiesene Gruppe.</small>",
-  "assign_owner": "Gruppenadmin zuweisen <small>Der ausgewählte Nutzer kann die Kategorie und Gruppe verwalten.</small>",
+  "assign_group": "Gruppe zuweisen",
+  "show_badge": "Abzeiche anzeigen",
+  "assign_owner": "Gruppenadmin zuweisen",
   "category_edited": "Kategorie erfolgreich bearbeitet",
   "subcategory_added": "Unterkategorie erstellt",
   "group_created": "Gruppe erstellt",
@@ -18,5 +18,7 @@
   "config_intro": "Select which privileges Category Managers can edit.",
   "config_groups": "Gruppen Privilegien verwalten",
   "become_group_owner": "Become Group Owner",
-  "group_owned": "You are now the group owner!"
+  "group_owned": "You are now the group owner!",
+  "assign_group_help": "Dadurch wird der Zugang der Kategorie auf Gruppenmitglieder beschränkt.",
+  "assign_owner_help": "Der ausgewählte Nutzer kann die Kategorie und Gruppe verwalten."
 }

@@ -1,31 +1,27 @@
 {
   "id": "nodebb-plugin-modmin",
   "name": "Modmin",
-  "description": "Allow mods to manage category privileges.",
-  "url": "",
+  "description": "Let chosen users manage the privileges and settings of their own categories.",
+  "url": "https://github.com/yariplus/nodebb-plugin-modmin",
   "library": "library.js",
-  "less": [
-    "public/less/style.less"
+  "scss": [
+    "public/scss/style.scss"
   ],
-  "scripts": [
-    "public/js/modmin.js"
-  ],
+  "modules": {
+    "../client/modmin/category.js": "public/js/modmin.js",
+    "../admin/plugins/modmin.js": "public/js/admin.js"
+  },
   "hooks": [
-    { "hook": "static:app.load",                            "method": "load" },
-    { "hook": "filter:privileges.list",                     "method": "addPrivileges" },
-    { "hook": "filter:privileges.list_human",               "method": "addPrivilegesHuman" },
-    { "hook": "filter:privileges.global.list",              "method": "addPrivileges" },
-    { "hook": "filter:privileges.global.list_human",        "method": "addPrivilegesHuman" },
-    { "hook": "filter:privileges.groups.list",              "method": "addPrivilegesGroups" },
-    { "hook": "filter:privileges.groups.list_human",        "method": "addPrivilegesHuman" },
-    { "hook": "filter:privileges.global.groups.list",       "method": "addPrivilegesGroups" },
-    { "hook": "filter:privileges.global.groups.list_human", "method": "addPrivilegesHuman" },
-    { "hook": "filter:categories.copyPrivilegesFrom",       "method": "copyPrivilegesFrom" },
-    { "hook": "action:group.rename",                        "method": "groupRename" },
-    { "hook": "action:category.update",                     "method": "categoryUpdate" },
-    { "hook": "filter:admin.header.build",                  "method": "adminHeader" }
+    { "hook": "static:app.load",                   "method": "load" },
+    { "hook": "static:privileges.categories.init", "method": "addPrivileges" },
+    { "hook": "static:privileges.global.init",     "method": "addPrivileges" },
+    { "hook": "action:group.rename",               "method": "groupRename" },
+    { "hook": "action:category.update",            "method": "categoryUpdate" },
+    { "hook": "action:category.delete",            "method": "categoryDelete" },
+    { "hook": "action:groups.destroy",             "method": "groupsDestroy" },
+    { "hook": "filter:admin.header.build",         "method": "adminHeader" }
   ],
   "templates": "public/templates",
   "languages": "public/language",
-  "defaultLang": "en_US"
+  "defaultLang": "en-US"
 }

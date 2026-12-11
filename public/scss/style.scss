@@ -1,0 +1,30 @@
+// The user and group search suggestions have to sit above the dialog.
+.ui-front.ui-autocomplete {
+  z-index: 100002;
+}
+
+#modmin {
+  .modmin-privileges {
+    th {
+      font-weight: 600;
+      vertical-align: bottom;
+    }
+
+    // Privilege names run long, so the headers are allowed to wrap.
+    th.modmin-privilege {
+      min-width: 5rem;
+      white-space: normal;
+    }
+
+    td.modmin-member {
+      white-space: nowrap;
+    }
+  }
+}
+
+#modmin-category-form {
+  #category-icon {
+    display: block;
+    width: 100%;
+  }
+}
