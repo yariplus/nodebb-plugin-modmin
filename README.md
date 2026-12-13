@@ -50,6 +50,18 @@ Renaming the category renames its group, and the other way round. If the new nam
 
 NodeBB 4 does not allow a group to share a name with a category that already exists. The group therefore has to be created with the category. **Become Group Owner** makes you an owner of a category's existing group, but it cannot create a group for a category that has none unless an administrator first changes the category's handle.
 
+## Letting every user run their own categories
+
+To let any registered user start a category and run it, much like a subreddit:
+
+1. In **Manage → Privileges**, open the global privileges and give **registered-users** the **Manage Category** privilege. Every registered user can then create top-level categories from `/modmin`.
+2. In **Plugins → Modmin**, under **Creating top-level categories**, turn on **Always create a group for the category**. Each new category then gets a group of the same name, owned by its creator, and the creator manages the category.
+3. To make each category belong to its group, also turn on **Close categories that have a group to everyone else**. Only the group's members then have the usual member privileges in it. Leave it off for categories everyone can read and post in.
+4. Turn on **Don't let the creator choose another owner** so the creator always owns what they make.
+5. To review new categories before they are visible, turn on **Disable new categories and notify the administrators**.
+
+Creators can then add members to their group, make other users managers, and create subcategories, all without being administrators. Give the global **Assign Groups** privilege only to trusted users: it lets them skip these settings.
+
 ## Settings
 
 Under **Plugins → Modmin**:
