@@ -1,4 +1,4 @@
-// The user and group search suggestions have to sit above the dialog.
+// Keep the user/group search suggestions above the dialog.
 .ui-front.ui-autocomplete {
   z-index: 100002;
 }
@@ -10,7 +10,7 @@
       vertical-align: bottom;
     }
 
-    // Privilege names run long, so the headers are allowed to wrap.
+    // Privilege names can be long, so let the headers wrap.
     th.modmin-privilege {
       min-width: 5rem;
       white-space: normal;

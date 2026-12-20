@@ -46,7 +46,7 @@ define('forum/modmin/category', [
     })
   }
 
-  // Dialogs are not translated for us, so their text is translated before they open.
+  // Dialogs don't get translated automatically, so translate the text first.
   function translate (...keys) {
     return Promise.all(keys.map(key => translator.translate('[[' + key + ']]')))
   }
@@ -97,8 +97,8 @@ define('forum/modmin/category', [
     })
   }
 
-  // Adds a row with every box unticked, for a user or group that has no
-  // privileges here yet. Nothing is saved until a box is ticked.
+  // Adds an empty row for a user or group with no privileges here yet.
+  // Nothing is saved until a box gets ticked.
   function addRow (type, id, label) {
     const table = $('#modmin .modmin-privileges[data-type="' + type + '"]')
     const existing = table.find('tbody tr').filter(function () {
@@ -183,8 +183,8 @@ define('forum/modmin/category', [
     return ''
   }
 
-  // Shows the category form. onSubmit gets the form's values and returns a promise;
-  // the dialog stays open if that promise rejects.
+  // Shows the category form. onSubmit gets the form values and returns a promise.
+  // If it rejects, the dialog stays open.
   async function categoryDialog (titleKey, data, onSubmit) {
     const [title, cancel, save] = await translate(titleKey, 'modules:bootbox.cancel', 'modules:bootbox.confirm')
 
@@ -194,7 +194,7 @@ define('forum/modmin/category', [
     })
 
     app.parseAndTranslate('modmin/edit_category', formData, function (html) {
-      // A colour the picker could not show is only saved if the user picks a new one.
+      // If the picker couldn't show the old colour, only save it when a new one is picked.
       const changed = { color: !!data.isNew, bgColor: !!data.isNew }
 
       const modal = bootbox.dialog({
