@@ -14,7 +14,7 @@
 						{{{ each userPrivileges }}}
 						<div class="col-12 col-sm-6 col-lg-4">
 							<div class="form-check">
-								<input id="modmin-{./privilege}" class="form-check-input" type="checkbox" data-key="{./privilege}">
+								<input id="modmin-{./privilege}" class="form-check-input" type="checkbox" name="{./privilege}">
 								<label for="modmin-{./privilege}" class="form-check-label">{./label}</label>
 							</div>
 						</div>
@@ -26,7 +26,7 @@
 					<h5 class="fw-bold tracking-tight settings-header">{{tx("modmin:config_group_privileges")}}</h5>
 
 					<div class="form-check mb-2">
-						<input id="modmin-manage-groups" class="form-check-input" type="checkbox" data-key="manage-groups">
+						<input id="modmin-manage-groups" class="form-check-input" type="checkbox" name="manage-groups">
 						<label for="modmin-manage-groups" class="form-check-label">{{tx("modmin:config_groups")}}</label>
 					</div>
 					<p class="form-text">{{tx("modmin:config_groups_help")}}</p>
@@ -35,7 +35,7 @@
 						{{{ each groupPrivileges }}}
 						<div class="col-12 col-sm-6 col-lg-4">
 							<div class="form-check">
-								<input id="modmin-{./privilege}" class="form-check-input" type="checkbox" data-key="{./privilege}">
+								<input id="modmin-{./privilege}" class="form-check-input" type="checkbox" name="{./privilege}">
 								<label for="modmin-{./privilege}" class="form-check-label">{./label}</label>
 							</div>
 						</div>
@@ -44,10 +44,20 @@
 				</div>
 
 				<div class="mb-4">
+					<h5 class="fw-bold tracking-tight settings-header">{{tx("modmin:config_new_categories")}}</h5>
+
+					<div class="form-check">
+						<input id="modmin-give-moderate" class="form-check-input" type="checkbox" name="give-moderate">
+						<label for="modmin-give-moderate" class="form-check-label">{{tx("modmin:config_give_moderate")}}</label>
+					</div>
+					<p class="form-text">{{tx("modmin:config_give_moderate_help")}}</p>
+				</div>
+
+				<div class="mb-4">
 					<h5 class="fw-bold tracking-tight settings-header">{{tx("modmin:config_deleting")}}</h5>
 
 					<div class="form-check">
-						<input id="modmin-delete-or-disable" class="form-check-input" type="checkbox" data-key="delete-or-disable">
+						<input id="modmin-delete-or-disable" class="form-check-input" type="checkbox" name="delete-or-disable">
 						<label for="modmin-delete-or-disable" class="form-check-label">{{tx("modmin:config_delete_or_disable")}}</label>
 					</div>
 					<p class="form-text">{{tx("modmin:config_delete_or_disable_help")}}</p>
@@ -58,31 +68,31 @@
 					<p class="form-text">{{tx("modmin:config_global_help")}}</p>
 
 					<div class="form-check">
-						<input id="modmin-disable-on-creation" class="form-check-input" type="checkbox" data-key="disable-on-creation">
+						<input id="modmin-disable-on-creation" class="form-check-input" type="checkbox" name="disable-on-creation">
 						<label for="modmin-disable-on-creation" class="form-check-label">{{tx("modmin:config_disable_on_creation")}}</label>
 					</div>
 					<p class="form-text">{{tx("modmin:config_disable_on_creation_help")}}</p>
 
 					<div class="form-check">
-						<input id="modmin-force-group" class="form-check-input" type="checkbox" data-key="force-group">
+						<input id="modmin-force-group" class="form-check-input" type="checkbox" name="force-group">
 						<label for="modmin-force-group" class="form-check-label">{{tx("modmin:config_force_group")}}</label>
 					</div>
 					<p class="form-text">{{tx("modmin:config_assigner_exempt")}}</p>
 
 					<div class="form-check">
-						<input id="modmin-force-group-title" class="form-check-input" type="checkbox" data-key="force-group-title">
+						<input id="modmin-force-group-title" class="form-check-input" type="checkbox" name="force-group-title">
 						<label for="modmin-force-group-title" class="form-check-label">{{tx("modmin:config_force_group_title")}}</label>
 					</div>
 					<p class="form-text">{{tx("modmin:config_assigner_exempt")}}</p>
 
 					<div class="form-check">
-						<input id="modmin-rescind-defaults" class="form-check-input" type="checkbox" data-key="rescind-defaults">
+						<input id="modmin-rescind-defaults" class="form-check-input" type="checkbox" name="rescind-defaults">
 						<label for="modmin-rescind-defaults" class="form-check-label">{{tx("modmin:config_rescind_defaults")}}</label>
 					</div>
 					<p class="form-text">{{tx("modmin:config_rescind_defaults_help")}}</p>
 
 					<div class="form-check">
-						<input id="modmin-force-owner" class="form-check-input" type="checkbox" data-key="force-owner">
+						<input id="modmin-force-owner" class="form-check-input" type="checkbox" name="force-owner">
 						<label for="modmin-force-owner" class="form-check-label">{{tx("modmin:config_force_owner")}}</label>
 					</div>
 					<p class="form-text">{{tx("modmin:config_assigner_exempt")}}</p>
