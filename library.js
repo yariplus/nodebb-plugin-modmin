@@ -487,6 +487,7 @@ async function giveManagement (cid, uids, settings) {
 // names apart, so the group has to exist before a category of the same name does.
 // Returns a function that removes the group again if the category cannot be made.
 async function createGroup ({ name, ownerUid, userTitleEnabled }) {
+  checkNewGroupName(name)
   if (await Meta.slugTaken(name)) throw new Error('[[modmin:group_exists]]')
 
   await Groups.create({ name, ownerUid, userTitleEnabled: userTitleEnabled ? 1 : 0 })
@@ -494,15 +495,21 @@ async function createGroup ({ name, ownerUid, userTitleEnabled }) {
   return () => Groups.destroy([name])
 }
 
+// Throws if a group named after a category cannot be called name.
+function checkNewGroupName (name) {
+  // A name like cid:0:privileges:admin:settings would turn the group's members
+  // into holders of that privilege. Core's Groups.create does not refuse it
+  // while no one holds that privilege yet, so it is refused here.
+  if (Groups.isPrivilegeGroup(name)) throw new Error('[[error:invalid-group-name]]')
+
+  Groups.validateGroupName(name)
+}
+
 // Throws if the group of a category cannot be renamed to name.
 async function checkGroupRename (group, name) {
   if (group === name) return
 
-  // A name like cid:0:privileges:admin:settings would turn the group's members
-  // into holders of that privilege.
-  if (Groups.isPrivilegeGroup(name)) throw new Error('[[error:invalid-group-name]]')
-
-  Groups.validateGroupName(name)
+  checkNewGroupName(name)
 
   if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
 
@@ -652,6 +659,7 @@ async function addGroup (socket, { cid }) {
   // NodeBB reserves a category's own handle.
   const name = await Categories.getCategoryField(cid, 'name')
 
+  checkNewGroupName(name)
   if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
   if (await Meta.slugTaken(name)) throw new Error('[[modmin:group_name_reserved]]')
 
