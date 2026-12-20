@@ -51,6 +51,10 @@
 						<label for="modmin-give-moderate" class="form-check-label">{{tx("modmin:config_give_moderate")}}</label>
 					</div>
 					<p class="form-text">{{tx("modmin:config_give_moderate_help")}}</p>
+
+					<label class="form-label" for="modmin-daily-limit">{{tx("modmin:config_daily_limit")}}</label>
+					<input id="modmin-daily-limit" class="form-control" type="number" min="0" step="1" name="daily-limit" placeholder="10" style="max-width: 10rem;">
+					<p class="form-text">{{tx("modmin:config_daily_limit_help")}}</p>
 				</div>
 
 				<div class="mb-4">

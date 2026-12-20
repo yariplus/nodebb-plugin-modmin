@@ -2,6 +2,8 @@
 
 'use strict'
 
+const crypto = require('crypto')
+
 const User = require.main.require('./src/user')
 const Privileges = require.main.require('./src/privileges')
 const PrivilegeHelpers = require.main.require('./src/privileges/helpers')
@@ -18,6 +20,7 @@ const winston = require.main.require('winston')
 const nconf = require.main.require('nconf')
 const Meta = require.main.require('./src/meta')
 const slugify = require.main.require('./src/slugify')
+const Plugins = require.main.require('./src/plugins')
 
 // Privileges added by this plugin (category and global).
 const ownPrivileges = [
@@ -52,8 +55,26 @@ const assignedGroupPrivileges = [
 // category to everyone but its group takes their access away.
 const defaultGroups = ['registered-users', 'guests', 'spiders', 'fediverse']
 
+// Only administrators can change these groups' privileges. Otherwise a manager
+// could hide their category from the global moderators, or let banned users
+// post in it. 'Global Moderators' is the group's name before NodeBB 4.17.
+const staffGroups = [...new Set([
+  'administrators',
+  Groups.GLOBAL_MODERATORS || 'Global Moderators',
+  'Global Moderators',
+  Groups.BANNED_USERS || 'banned-users',
+])]
+
 // Category fields a manager is allowed to set.
 const categoryFields = ['name', 'description', 'color', 'bgColor', 'icon']
+
+// Category names and descriptions are shown on pages everyone loads, so keep them short.
+const maxNameLength = 255
+const maxDescriptionLength = 1000
+
+// How many categories a user can create in a day, unless the settings say otherwise.
+const defaultDailyLimit = 10
+const day = 24 * 60 * 60 * 1000
 
 const colorPattern = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
 const iconPattern = /^fa-[a-z0-9-]+(?: fa-[a-z0-9-]+)*$/
@@ -136,7 +157,13 @@ async function migrateSettings () {
 
 async function getSettings () {
   const saved = await Meta.settings.get('modmin')
-  return { isOn: key => saved[key] === 'on' }
+  const dailyLimit = parseInt(saved['daily-limit'], 10)
+
+  return {
+    isOn: key => saved[key] === 'on',
+    // Empty means the default, and 0 means no limit.
+    dailyLimit: dailyLimit >= 0 ? dailyLimit : defaultDailyLimit,
+  }
 }
 
 // Pages
@@ -261,19 +288,25 @@ async function getPrivilegeTable (cid, isAdmin, withGroups, settings, language) 
       .map((privilege, index) => ({ privilege, label: labels[index] }))
       .filter(({ privilege }) => isEditable(privilege, isAdmin, settings))
 
-    const rows = members.map(member => ({
-      id: member[idField],
-      name: member.username || member.name,
-      uid: member.uid,
-      username: member.username,
-      displayname: member.displayname || member.username,
-      picture: member.picture,
-      'icon:text': member['icon:text'],
-      'icon:bgColor': member['icon:bgColor'],
-      banned: !!member.banned,
-      isPrivate: !!member.isPrivate,
-      states: columns.map(({ privilege }) => ({ privilege, state: !!member.privileges[privilege] })),
-    }))
+    const rows = members.map(member => {
+      // Staff groups are shown, but only admins can change them.
+      const locked = idField === 'name' && !isAdmin && staffGroups.includes(member.name)
+
+      return {
+        id: member[idField],
+        name: member.username || member.name,
+        uid: member.uid,
+        username: member.username,
+        displayname: member.displayname || member.username,
+        picture: member.picture,
+        'icon:text': member['icon:text'],
+        'icon:bgColor': member['icon:bgColor'],
+        banned: !!member.banned,
+        isPrivate: !!member.isPrivate,
+        locked,
+        states: columns.map(({ privilege }) => ({ privilege, state: !!member.privileges[privilege], locked })),
+      }
+    })
 
     return { columns, rows }
   }
@@ -340,7 +373,8 @@ async function setPrivilege (socket, { cid, member, privilege, set }) {
   // Global privileges aren't managed here.
   await requireCategory(cid)
 
-  const privileges = Array.isArray(privilege) ? privilege : [privilege]
+  // Repeats would make core count a member more than once.
+  const privileges = [...new Set(Array.isArray(privilege) ? privilege : [privilege])]
   const isGroup = privileges.every(privilege => typeof privilege === 'string' && privilege.startsWith('groups:'))
   const isUser = privileges.every(privilege => typeof privilege === 'string' && !privilege.startsWith('groups:'))
 
@@ -355,11 +389,13 @@ async function setPrivilege (socket, { cid, member, privilege, set }) {
 
     member = String(member)
     if (Groups.isPrivilegeGroup(member) || !await Groups.exists(member)) throw invalidData()
+    if (!isAdmin && staffGroups.includes(member)) throw new Error('[[modmin:error_staff_group]]')
   } else {
     member = parseInt(member, 10)
     if (!(member > 0) || !await User.exists(member)) throw invalidData()
 
     if (!set && member === uid && privileges.includes('modmin')) throw new Error('[[modmin:error_revoke_self]]')
+    if (set && !isAdmin && await User.bans.isBanned(member)) throw new Error('[[modmin:error_banned]]')
   }
 
   await Privileges.categories[set ? 'give' : 'rescind'](privileges, cid, member)
@@ -384,8 +420,10 @@ function getCopyablePrivileges (isAdmin, settings) {
   return privileges.filter(privilege => isEditable(privilege, isAdmin, settings))
 }
 
-// Copies the listed privileges from fromCid to toCid, for every user and group holding any of them.
-async function copyPrivileges (fromCid, toCid, privileges, uid) {
+// Copies the listed privileges from fromCid to toCid, for every user and group
+// holding any of them. Like setPrivilege, only admins can change staff groups
+// or give privileges to banned users.
+async function copyPrivileges (fromCid, toCid, privileges, uid, isAdmin) {
   const sets = [fromCid, toCid].flatMap(cid => privileges.map(privilege => `cid:${cid}:privileges:${privilege}`))
   const members = await Groups.getMembersOfGroups(sets)
   const from = members.slice(0, privileges.length)
@@ -393,11 +431,19 @@ async function copyPrivileges (fromCid, toCid, privileges, uid) {
 
   for (let i = 0; i < privileges.length; i++) {
     const privilege = privileges[i]
-    const give = from[i].filter(member => !to[i].includes(member))
+    let give = from[i].filter(member => !to[i].includes(member))
 
     // Don't strip the manager's own Manage privilege on the target.
-    const rescind = to[i].filter(member => !from[i].includes(member))
+    let rescind = to[i].filter(member => !from[i].includes(member))
       .filter(member => !(privilege === 'modmin' && parseInt(member, 10) === uid))
+
+    if (!isAdmin && privilege.startsWith('groups:')) {
+      give = give.filter(member => !staffGroups.includes(member))
+      rescind = rescind.filter(member => !staffGroups.includes(member))
+    } else if (!isAdmin && give.length) {
+      const banned = await User.bans.isBanned(give)
+      give = give.filter((member, index) => !banned[index])
+    }
 
     if (give.length) await Privileges.categories.give([privilege], toCid, give)
     if (rescind.length) await Privileges.categories.rescind([privilege], toCid, rescind)
@@ -416,7 +462,7 @@ async function copyPrivilegesToChildren (socket, { cid }) {
   for (const childCid of await Categories.getChildrenCids(cid)) {
     if (!await isAdminOr('modmin', childCid, uid)) continue
 
-    await copyPrivileges(cid, parseInt(childCid, 10), privileges, uid)
+    await copyPrivileges(cid, parseInt(childCid, 10), privileges, uid, isAdmin)
     copied.push(parseInt(childCid, 10))
   }
 
@@ -439,13 +485,15 @@ async function copyPrivilegesFrom (socket, data) {
   const [isAdmin, settings] = await Promise.all([User.isAdministrator(uid), getSettings()])
   const privileges = getCopyablePrivileges(isAdmin, settings)
 
-  await copyPrivileges(fromCid, toCid, privileges, uid)
+  await copyPrivileges(fromCid, toCid, privileges, uid, isAdmin)
   await logEvent(socket, 'privileges-copy', { cid: toCid, from: fromCid, privilege: privileges.toString() })
 }
 
 // Category fields from the dialog. Core trusts them since normally only admins
-// can set them, so we validate them here.
-function pickCategoryFields (data) {
+// can set them, so we validate them here. `current` holds the category's saved
+// name and description: those are only checked if they change, so text an admin
+// wrote in the ACP doesn't block other edits.
+async function pickCategoryFields (data, current = {}) {
   const fields = {}
 
   if (!data || typeof data !== 'object') throw invalidData()
@@ -454,7 +502,19 @@ function pickCategoryFields (data) {
     if (typeof data[field] === 'string') fields[field] = data[field].trim()
   })
 
+  const changed = field => fields.hasOwnProperty(field) && fields[field] !== current[field]
+
   if (fields.hasOwnProperty('name') && !fields.name) throw new Error('[[modmin:error_name]]')
+
+  if (changed('name')) {
+    if (fields.name.length > maxNameLength) throw new Error(`[[modmin:error_name_length, ${maxNameLength}]]`)
+    if (looksLikeTranslation(fields.name)) throw new Error('[[modmin:error_name_translation]]')
+  }
+
+  if (changed('description')) {
+    if (fields.description.length > maxDescriptionLength) throw new Error(`[[modmin:error_description_length, ${maxDescriptionLength}]]`)
+    if (await hasTranslationTokens(fields.description)) throw new Error('[[modmin:error_description_translation]]')
+  }
 
   ;['color', 'bgColor'].forEach(field => {
     if (fields.hasOwnProperty(field) && !colorPattern.test(fields[field])) throw new Error('[[modmin:error_color]]')
@@ -465,12 +525,31 @@ function pickCategoryFields (data) {
   return fields
 }
 
+// Themes show category names through the translator. A name that is a
+// translation key, with or without [[ ]], shows that text instead, and some
+// texts hold links built from the arguments that follow the key. Admins can
+// use this on purpose; managers can't. This also refuses a few odd names like
+// "a:b", which is fine.
+function looksLikeTranslation (name) {
+  if (name.includes('[[') || name.includes(']]')) return true
+
+  return /^[^\s:,]+:\S+$/.test(name.split(',')[0].trim())
+}
+
+// Older NodeBB 4 versions translate whole pages, and the description is shown
+// as parsed HTML, so check what parsing makes of it too.
+async function hasTranslationTokens (description) {
+  const parsed = String(await Plugins.hooks.fire('filter:parse.raw', description))
+
+  return [description, parsed].some(text => text.includes('[[') || text.includes(']]'))
+}
+
 // Looks up the owner typed into the dialog. Empty means the creator.
 async function getOwner (owner, uid, mayChoose) {
   if (!mayChoose || owner === undefined || owner === null || owner === '') return uid
 
   const ownerUid = await User.getUidByUsername(String(owner))
-  if (!ownerUid) throw new Error('[[modmin:invalid_owner]]')
+  if (!ownerUid || await User.bans.isBanned(ownerUid)) throw new Error('[[modmin:invalid_owner]]')
 
   return ownerUid
 }
@@ -523,16 +602,63 @@ async function assignGroup ({ cid, name, rescindDefaults }) {
   await Database.setObjectField(groupMapKey, String(cid), name)
 }
 
-// Creates a category, plus a group with the same name first if asked.
-async function createCategory (fields, group) {
-  const undoGroup = group ? await createGroup({ name: fields.name, ...group }) : null
+// Counts a new category against the user's daily limit. Admins and global
+// moderators have no limit. Returns a function that takes the count back.
+async function countCreation (uid, settings) {
+  const limit = settings.dailyLimit
+  if (!limit || await User.isAdminOrGlobalMod(uid)) return async () => {}
+
+  const key = `modmin:uid:${uid}:created`
+  const now = Date.now()
+  const id = `${now}:${crypto.randomUUID()}`
+
+  // Add first and count after, so calls made at the same moment can't all get
+  // under the limit.
+  await Database.sortedSetsRemoveRangeByScore([key], '-inf', now - day)
+  await Database.sortedSetAdd(key, now, id)
+
+  const uncount = () => Database.sortedSetRemove(key, id)
+
+  if (await Database.sortedSetCount(key, now - day, '+inf') > limit) {
+    await uncount()
+    throw new Error(`[[modmin:error_daily_limit, ${limit}]]`)
+  }
+
+  return uncount
+}
+
+// Creates a category, plus a group with the same name first if asked, and
+// counts it against the daily limit. Returns the category and a function that
+// deletes it all again.
+async function createCategory ({ fields, group, uid, settings }) {
+  const uncount = await countCreation(uid, settings)
+  let undoGroup = null
 
   try {
-    return await Categories.create(fields)
+    if (group) undoGroup = await createGroup({ name: fields.name, ...group })
+
+    const category = await Categories.create(fields)
+
+    return {
+      category,
+      undo: async () => {
+        await Categories.purge(category.cid, uid)
+        if (undoGroup) await undoGroup()
+        await uncount()
+      },
+    }
   } catch (err) {
     if (undoGroup) await undoGroup()
+    await uncount()
     throw err
   }
+}
+
+// Whether the category or any category above it is disabled.
+async function isDisabled (cid) {
+  const cids = [String(cid)].concat(await Categories.getParentCids(cid))
+
+  return (await Categories.getCategoriesFields(cids, ['disabled'])).some(category => category && category.disabled)
 }
 
 async function addCategory (socket, data) {
@@ -541,7 +667,7 @@ async function addCategory (socket, data) {
   // Top-level categories can only be made from the global page.
   if (data.cid !== 0) throw invalidData()
 
-  const fields = pickCategoryFields(data.data)
+  const fields = await pickCategoryFields(data.data)
   if (!fields.name) throw new Error('[[modmin:error_name]]')
 
   const [isGroupAssigner, isAdminOrGlobalMod, settings] = await Promise.all([
@@ -556,10 +682,12 @@ async function addCategory (socket, data) {
   const owner = await getOwner(data.owner, uid, isGroupAssigner || !settings.isOn('force-owner'))
   const disable = !isAdminOrGlobalMod && settings.isOn('disable-on-creation')
 
-  const category = await createCategory(
-    { ...fields, disabled: disable ? 1 : 0 },
-    withGroup ? { ownerUid: owner, userTitleEnabled } : null
-  )
+  const { category } = await createCategory({
+    fields: { ...fields, disabled: disable ? 1 : 0 },
+    group: withGroup ? { ownerUid: owner, userTitleEnabled } : null,
+    uid,
+    settings,
+  })
 
   await giveManagement(category.cid, [uid, owner], settings)
 
@@ -592,21 +720,28 @@ async function addSubcategory (socket, data) {
 
   // Core doesn't hide children of a disabled category, so don't allow new ones
   // under it (e.g. while it's waiting for admin approval).
-  const parents = [String(cid)].concat(await Categories.getParentCids(cid))
-  const disabled = (await Categories.getCategoriesFields(parents, ['disabled'])).some(parent => parent && parent.disabled)
-  if (disabled) throw new Error('[[modmin:error_parent_disabled]]')
+  if (await isDisabled(cid)) throw new Error('[[modmin:error_parent_disabled]]')
 
-  const fields = pickCategoryFields(data.data)
+  const fields = await pickCategoryFields(data.data)
   if (!fields.name) throw new Error('[[modmin:error_name]]')
 
   const [isGroupAssigner, settings] = await Promise.all([isAdminOr('assigngroups', cid, uid), getSettings()])
   const withGroup = isGroupAssigner && !!data.group
   const owner = await getOwner(data.owner, uid, isGroupAssigner || !settings.isOn('force-owner'))
 
-  const category = await createCategory(
-    { ...fields, parentCid: cid },
-    withGroup ? { ownerUid: owner, userTitleEnabled: !!data.userTitleEnabled } : null
-  )
+  const { category, undo } = await createCategory({
+    fields: { ...fields, parentCid: cid },
+    group: withGroup ? { ownerUid: owner, userTitleEnabled: !!data.userTitleEnabled } : null,
+    uid,
+    settings,
+  })
+
+  // The parent may have been disabled or deleted while this one was being
+  // made. A purge would move it to the top level, so delete it again.
+  if (!await Categories.exists(cid) || await isDisabled(cid)) {
+    await undo()
+    throw new Error('[[modmin:error_parent_disabled]]')
+  }
 
   // Copy the parent's privileges.
   await Categories.copyPrivilegesFrom(cid, category.cid)
@@ -624,7 +759,8 @@ async function addSubcategory (socket, data) {
 async function editCategory (socket, data) {
   await requireCategory(data.cid)
 
-  const fields = pickCategoryFields(data.data)
+  const current = await Database.getObjectFields(`category:${data.cid}`, ['name', 'description'])
+  const fields = await pickCategoryFields(data.data, current)
 
   // The group gets renamed too, so the new name has to work as a group name.
   if (fields.name) {
@@ -693,10 +829,21 @@ async function deleteCategory (socket, { cid }) {
 
   if (!await isAdminOr('deletecategories', cid, uid)) throw notAuthorized()
 
-  const [settings, children] = await Promise.all([getSettings(), Categories.getChildrenCids(cid)])
+  const [settings, children, isAdmin] = await Promise.all([
+    getSettings(),
+    Categories.getChildrenCids(cid),
+    User.isAdministrator(uid),
+  ])
 
   if (!settings.isOn('delete-or-disable')) {
-    // Core doesn't hide children of a disabled category, so disable them as well.
+    // Core doesn't hide children of a disabled category, so disable them as
+    // well. That needs Delete Category in each of them, since an admin may
+    // have put someone else's category under this one.
+    if (!isAdmin && children.length) {
+      const allowed = await PrivilegeHelpers.isAllowedTo('deletecategories', uid, children.map(cid => parseInt(cid, 10)))
+      if (!allowed.every(Boolean)) throw new Error('[[modmin:error_children_not_yours]]')
+    }
+
     await Categories.update(Object.fromEntries([cid, ...children].map(cid => [cid, { disabled: 1 }])))
 
     // Drop it from the user's list, same as if it had been deleted.
@@ -709,6 +856,16 @@ async function deleteCategory (socket, { cid }) {
 
   // Otherwise core would move the children to the top level.
   if (children.length) throw new Error('[[modmin:error_has_children]]')
+
+  // Disable it while it's purged, which can take a while, so nobody can add a
+  // subcategory in the meantime. Then make sure none slipped in before that.
+  const wasDisabled = await Categories.getCategoryField(cid, 'disabled')
+  await Categories.update({ [cid]: { disabled: 1 } })
+
+  if ((await Categories.getChildrenCids(cid)).length) {
+    if (!wasDisabled) await Categories.update({ [cid]: { disabled: 0 } })
+    throw new Error('[[modmin:error_has_children]]')
+  }
 
   const name = await Categories.getCategoryField(cid, 'name')
 
