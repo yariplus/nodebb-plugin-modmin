@@ -13,13 +13,14 @@
   },
   "hooks": [
     { "hook": "static:app.load",                   "method": "load" },
-    { "hook": "static:privileges.categories.init", "method": "addPrivileges" },
-    { "hook": "static:privileges.global.init",     "method": "addPrivileges" },
+    { "hook": "static:privileges.categories.init", "method": "addCategoryPrivileges" },
+    { "hook": "static:privileges.global.init",     "method": "addGlobalPrivileges" },
     { "hook": "action:group.rename",               "method": "groupRename" },
     { "hook": "action:category.update",            "method": "categoryUpdate" },
     { "hook": "action:category.delete",            "method": "categoryDelete" },
     { "hook": "action:groups.destroy",             "method": "groupsDestroy" },
-    { "hook": "filter:admin.header.build",         "method": "adminHeader" }
+    { "hook": "filter:admin.header.build",         "method": "adminHeader" },
+    { "hook": "filter:user.notificationTypes",     "method": "notificationTypes" }
   ],
   "templates": "public/templates",
   "languages": "public/language",

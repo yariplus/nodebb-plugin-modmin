@@ -77,12 +77,6 @@ define('forum/modmin/category', [
     })
   }
 
-  // The privileges a new row starts with, limited to the columns this page shows.
-  function startingPrivileges (type, wanted) {
-    const columns = ((ajaxify.data.privileges[type] || {}).columns || []).map(column => column.privilege)
-    return wanted.filter(privilege => columns.includes(privilege))
-  }
-
   async function searchDialog (titleKey, placeholderKey, search, onSelect) {
     const [title, placeholder] = await translate(titleKey, placeholderKey)
     const input = $('<input class="form-control" autocomplete="off">').attr('placeholder', placeholder)
@@ -97,29 +91,52 @@ define('forum/modmin/category', [
       input.trigger('focus')
 
       search(input, function (ev, ui) {
-        onSelect(ui.item).then(function () {
-          modal.modal('hide')
-          ajaxify.refresh()
-        }).catch(alerts.error)
+        onSelect(ui.item)
+        modal.modal('hide')
       })
     })
   }
 
-  Modmin.addUser = function () {
-    const privileges = startingPrivileges('users', ['moderate'])
+  // Adds a row with every box unticked, for a user or group that has no
+  // privileges here yet. Nothing is saved until a box is ticked.
+  function addRow (type, id, label) {
+    const table = $('#modmin .modmin-privileges[data-type="' + type + '"]')
+    const existing = table.find('tbody tr').filter(function () {
+      return String($(this).attr('data-member')) === String(id)
+    })
 
+    if (existing.length) {
+      existing[0].scrollIntoView({ block: 'center' })
+      return
+    }
+
+    const columns = (ajaxify.data.privileges[type] || {}).columns || []
+    const row = $('<tr>').attr('data-member', id)
+
+    row.append($('<td class="modmin-member">').append(label))
+    columns.forEach(function (column) {
+      row.append($('<td class="text-center">').append(
+        $('<input type="checkbox" class="form-check-input" autocomplete="off">').attr('data-privilege', column.privilege)
+      ))
+    })
+
+    table.find('tbody').append(row)
+    row[0].scrollIntoView({ block: 'center' })
+  }
+
+  Modmin.addUser = function () {
     searchDialog('modmin:find_user', 'modmin:find_user_placeholder', autocomplete.user, function (item) {
-      return emit('setPrivilege', { cid: cid, member: item.user.uid, privilege: privileges, set: true })
+      addRow('users', item.user.uid, $('<span>').text(item.user.username))
     })
   }
 
   Modmin.addGroupRow = function () {
-    const privileges = startingPrivileges('groups', ['groups:find', 'groups:read', 'groups:topics:read'])
-
-    if (!privileges.length) return alerts.error('[[modmin:error_no_group_privileges]]')
+    if (!((ajaxify.data.privileges.groups || {}).columns || []).length) {
+      return alerts.error('[[modmin:error_no_group_privileges]]')
+    }
 
     searchDialog('modmin:find_group', 'modmin:find_group_placeholder', autocomplete.group, function (item) {
-      return emit('setPrivilege', { cid: cid, member: item.group.name, privilege: privileges, set: true })
+      addRow('groups', item.group.name, $('<span>').text(item.group.name))
     })
   }
 
@@ -157,12 +174,29 @@ define('forum/modmin/category', [
     })
   }
 
+  // <input type="color"> only takes #rrggbb.
+  function toColorInput (color) {
+    color = String(color || '')
+    if (/^#[0-9a-f]{3}$/i.test(color)) return '#' + color.slice(1).split('').map(c => c + c).join('')
+    if (/^#[0-9a-f]{6}$/i.test(color)) return color
+    if (/^#[0-9a-f]{8}$/i.test(color)) return color.slice(0, 7)
+    return ''
+  }
+
   // Shows the category form. onSubmit gets the form's values and returns a promise;
   // the dialog stays open if that promise rejects.
   async function categoryDialog (titleKey, data, onSubmit) {
     const [title, cancel, save] = await translate(titleKey, 'modules:bootbox.cancel', 'modules:bootbox.confirm')
 
-    app.parseAndTranslate('modmin/edit_category', data, function (html) {
+    const formData = Object.assign({}, data, {
+      color: toColorInput(data.color) || '#000000',
+      bgColor: toColorInput(data.bgColor) || '#000000',
+    })
+
+    app.parseAndTranslate('modmin/edit_category', formData, function (html) {
+      // A colour the picker could not show is only saved if the user picks a new one.
+      const changed = { color: !!data.isNew, bgColor: !!data.isNew }
+
       const modal = bootbox.dialog({
         title: title,
         message: html,
@@ -176,27 +210,41 @@ define('forum/modmin/category', [
             label: save,
             className: 'btn-primary',
             callback: function () {
+              const button = modal.find('.modal-footer .btn-primary')
+              if (button.prop('disabled')) return false
+
               const icon = modal.find('#category-icon i')
+              const values = {
+                name: modal.find('#category-name').val().trim(),
+                description: modal.find('#category-description').val().trim(),
+                icon: icon.attr('value') || '',
+              }
+
+              if (changed.color) values.color = modal.find('#category-color').val()
+              if (changed.bgColor) values.bgColor = modal.find('#category-bgColor').val()
+
+              button.prop('disabled', true)
 
               onSubmit({
                 group: modal.find('#category-group').prop('checked'),
                 userTitleEnabled: modal.find('#category-badge').prop('checked'),
                 owner: (modal.find('#category-owner').val() || '').trim(),
-                data: {
-                  name: modal.find('#category-name').val().trim(),
-                  description: modal.find('#category-description').val().trim(),
-                  color: modal.find('#category-color').val(),
-                  bgColor: modal.find('#category-bgColor').val(),
-                  icon: icon.attr('value') || '',
-                },
+                data: values,
               }).then(function () {
                 modal.modal('hide')
-              }).catch(alerts.error)
+              }).catch(function (err) {
+                button.prop('disabled', false)
+                alerts.error(err)
+              })
 
               return false
             },
           },
         },
+      })
+
+      modal.find('#category-color, #category-bgColor').on('input change', function () {
+        changed[this.id === 'category-color' ? 'color' : 'bgColor'] = true
       })
 
       modal.find('#category-icon').on('click', function () {

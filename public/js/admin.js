@@ -3,15 +3,15 @@ define('admin/plugins/modmin', ['settings', 'alerts'], function (settings, alert
   const Admin = {}
 
   Admin.init = function () {
-    const wrapper = $('#modmin-settings')
+    const form = $('#modmin-settings')
 
-    settings.sync('modmin', wrapper)
+    settings.load('modmin', form)
 
     $('#save').on('click', function () {
-      settings.persist('modmin', wrapper, function () {
-        socket.emit('admin.settings.syncModmin')
+      settings.save('modmin', form, function (err) {
+        if (err) return alerts.error(err)
         alerts.success('[[modmin:config_saved]]')
-      }, false)
+      })
     })
   }
 
