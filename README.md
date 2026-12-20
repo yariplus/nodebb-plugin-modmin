@@ -36,9 +36,15 @@ Everything else is off until an administrator turns it on in **Plugins → Modmi
 - Each other user privilege, one by one, including **Moderate**.
 - Group privileges as a whole, and then each group privilege one by one.
 
-A manager can edit a category's name, description, colours and icon. Colours must be hex codes, and the icon must come from the icon picker. They cannot move it, change its order or enable it again once it is disabled. They cannot create subcategories in a disabled category.
+Even then, only administrators can change the privileges of the administrators, global-moderators and banned-users groups, so a manager can't hide a category from the forum's staff or let banned users post in it. Managers also can't give privileges to banned users.
+
+A manager can edit a category's name, description, colours and icon. They cannot move it, change its order or enable it again once it is disabled. They cannot create subcategories in a disabled category.
+
+Names can be up to 255 characters and descriptions up to 1,000. Colours must be hex codes, and the icon must come from the icon picker. Names can't contain double square brackets or look like a translation key such as `global:home`, and descriptions can't contain double square brackets. NodeBB would show the translated text instead, and some of those texts contain links. Administrators can still use translation keys in the admin panel.
 
 When a manager creates a category, they and the owner they pick get Manage Category and Delete Category in it, and Moderate too if **Make creators and owners moderators of their new categories** is on. That setting is off by default, because a moderator of any category is a privileged user on the whole forum. A new subcategory starts with its parent's privileges.
+
+Users can create at most 10 categories and subcategories a day on the modmin page. Administrators can change that number, or turn the limit off, under **Plugins → Modmin**. Administrators and global moderators have no limit.
 
 Copying privileges to subcategories, or from another category the manager also manages, only copies the privileges the manager could change by hand.
 
@@ -68,7 +74,8 @@ Under **Plugins → Modmin**:
 
 - **User and group privileges managers can change**: see above.
 - **Make creators and owners moderators of their new categories**: see above.
-- **Delete categories instead of disabling them**: with this off, Delete Category only disables the category and its subcategories, and removes it from the manager's list. With it on, a category can only be deleted once it has no subcategories. Topics that were only crossposted into it are taken out of it first, so they stay in their own categories.
+- **Most categories a user can create in a day**: see above. Leave it empty for 10, or set it to 0 for no limit.
+- **Delete categories instead of disabling them**: with this off, Delete Category only disables the category and its subcategories, and removes it from the manager's list. The manager needs Delete Category in every one of those subcategories. With it on, a category can only be deleted once it has no subcategories. Topics that were only crossposted into it are taken out of it first, so they stay in their own categories.
 - **Creating top-level categories**: for users with the global Manage Category privilege, new categories can start disabled until an administrator approves them, always get a group, and so on. Administrators and users with the global Assign Groups privilege are not bound by most of these; the page says which.
 
 ## Upgrading from 1.x

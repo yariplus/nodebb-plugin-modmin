@@ -102,10 +102,11 @@
 							<td class="modmin-member">
 								{{{ if ./isPrivate }}}<i class="fa fa-fw fa-lock text-muted"></i>{{{ else }}}<i class="fa fa-fw"></i>{{{ end }}}
 								{./name}
+								{{{ if ./locked }}}<span class="text-muted">{{tx("modmin:admins_only")}}</span>{{{ end }}}
 							</td>
 							{{{ each ./states }}}
 							<td class="text-center">
-								<input type="checkbox" class="form-check-input" autocomplete="off" data-privilege="{./privilege}" {{{ if ./state }}}checked{{{ end }}}>
+								<input type="checkbox" class="form-check-input" autocomplete="off" data-privilege="{./privilege}" {{{ if ./state }}}checked{{{ end }}} {{{ if ./locked }}}disabled{{{ end }}}>
 							</td>
 							{{{ end }}}
 						</tr>
