@@ -536,6 +536,11 @@ function looksLikeTranslation (name) {
   return /^[^\s:,]+:\S+$/.test(name.split(',')[0].trim())
 }
 
+// Whether a new name passes the same checks as a name typed on the modmin page.
+function isAllowedCategoryName (name) {
+  return typeof name === 'string' && !!name.trim() && name.length <= maxNameLength && !looksLikeTranslation(name.trim())
+}
+
 // Older NodeBB 4 versions translate whole pages, and the description is shown
 // as parsed HTML, so check what parsing makes of it too.
 async function hasTranslationTokens (description) {
@@ -917,6 +922,18 @@ exports.groupRename = async function (data) {
     renaming.add(cid)
 
     await Database.setObjectField(groupMapKey, cid, data.new)
+
+    // The group's owners can rename it from its own page, and they don't need
+    // to manage the category. Core also skips its group name checks when the
+    // new name has the same slug as the old one, so "topic merged message"
+    // can become "[[topic:merged-message, https://example.com, ...]]", which
+    // themes show as a link. Only copy a name a manager could give the
+    // category from the modmin page; otherwise the category keeps its name.
+    if (!isAllowedCategoryName(data.new)) {
+      winston.warn(`[modmin] Group "${data.old}" was renamed to a name categories can't use here, so category ${cid} keeps its name.`)
+      return
+    }
+
     await Categories.update({ [cid]: { name: data.new } })
   } catch (err) {
     winston.error(`[modmin] Could not rename the category assigned to group ${data.old}: ${err.message}`)
