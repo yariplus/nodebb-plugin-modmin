@@ -6,7 +6,7 @@ This project was created thanks to support from [Linksjugend ['solid] Hamburg](h
 
 ## Requirements
 
-NodeBB 4.0 or later. For NodeBB 1.x use version 1.3.x of this plugin.
+NodeBB 4.14 or later. For NodeBB 1.x use version 1.3.x of this plugin.
 
 ## Setting up
 
@@ -78,7 +78,7 @@ Under **Plugins → Modmin**:
 - **Delete categories instead of disabling them**: with this off, Delete Category only disables the category and its subcategories, and removes it from the manager's list. The manager needs Delete Category in every one of those subcategories. With it on, a category can only be deleted once it has no subcategories. Topics that were only crossposted into it are taken out of it first, so they stay in their own categories.
 - **Creating top-level categories**: for users with the global Manage Category privilege, new categories can start disabled until an administrator approves them, always get a group, and so on. Administrators and users with the global Assign Groups privilege are not bound by most of these; the page says which.
 
-## Upgrading from 1.x
+## Upgrading from 2.0.0 or earlier
 
 The settings are moved to a new format the first time NodeBB starts with this version. Managers can no longer give Moderate unless it is ticked under **Plugins → Modmin**, and new categories no longer make their creators moderators unless that setting is on.
 

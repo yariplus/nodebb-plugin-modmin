@@ -135,11 +135,11 @@ exports.notificationTypes = async function (data) {
 
 // Settings
 
-// Before 2.0.0 the settings were stored as JSON in the `_` field. Now they're
+// Up to 2.0.0 the settings were stored as JSON in the `_` field. Now they're
 // plain 'on'/'off' fields saved by the settings page.
 async function migrateSettings () {
   const saved = await Meta.settings.get('modmin')
-  if (typeof saved._ !== 'string') return
+  if (!saved._) return
 
   let old
   try {
@@ -151,7 +151,10 @@ async function migrateSettings () {
   const values = {}
   Object.keys(old || {}).forEach(key => { values[key] = old[key] ? 'on' : 'off' })
 
-  await Meta.settings.set('modmin', values, false, true)
+  // Empty the old field in the same write. NodeBB before 4.17 can't clear the
+  // other fields when saving, and if the JSON stayed, every restart would put
+  // the old settings back.
+  await Meta.settings.set('modmin', { ...values, _: '' })
   winston.info('[modmin] Moved the settings to the new format.')
 }
 
