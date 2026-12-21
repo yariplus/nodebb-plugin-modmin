@@ -1,2 +1,4 @@
 .github
 test
+# Dot files and folders (.claude, .env, .github, editor settings)
+.*
