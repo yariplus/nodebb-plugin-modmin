@@ -24,7 +24,7 @@ function twoCategories (options) {
 }
 
 test('names NodeBB uses for something else are refused', async () => {
-  for (const name of ['1', '-1', 'spiders', 'cid:0:privileges:admin:settings', 'a/b', '???']) {
+  for (const name of ['1', '-1', '0.5', 'spiders', 'cid:0:privileges:admin:settings', 'a/b', '???']) {
     const forum = await createForum({ name: 'Cats' })
     const before = JSON.stringify([forum.objects, [...forum.groups]])
 
@@ -157,4 +157,56 @@ test('categories closed by 2.0.0 are closed to other forums too', async () => {
 
   assert.deepStrictEqual((await twoCategories({ upgraded: false, members })).closed, [5])
   assert.deepStrictEqual((await twoCategories({ upgraded: true, members })).closed, [])
+})
+
+test('groups made by 1.3 stay linked after the repair took their old privileges away', async () => {
+  assert.deepStrictEqual(links(await twoCategories({ upgraded: true })), { 5: 'Cats', 6: 'New' })
+})
+
+test('groups of 2.0.0 that can create topics can crosspost too', async () => {
+  const members = { 'cid:5:privileges:groups:topics:create': ['Cats'] }
+
+  assert.deepStrictEqual((await createForum({ name: 'Cats', members, upgraded: false })).given, [[5, 'Cats', 'groups:topics:crosspost']])
+  // Later versions gave it to them, so an admin took it away.
+  assert.deepStrictEqual((await createForum({ name: 'Cats', members, upgraded: true })).given, [])
+})
+
+test('a group another process is renaming during the repair stays linked', async t => {
+  const { setTimeout } = globalThis
+  t.mock.method(globalThis, 'setTimeout', (callback, time) => setTimeout(callback, Math.min(time, 150)))
+
+  const forum = await createForum({
+    name: 'Cats',
+    cluster: true,
+    upgraded: false,
+    members: { 'cid:5:privileges:groups:read': ['Dogs'] },
+    more: { 'modmin:cid:group': { 5: 'Cats', 8: 'Lost' } },
+  })
+
+  // NodeBB has moved the privileges, and the hook comes last.
+  await forum.renameGroup('Cats', 'Dogs')
+  await forum.settle()
+  assert.deepStrictEqual(links(forum), { 5: 'Dogs', 8: 'Lost' })
+
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.deepStrictEqual(links(forum), { 5: 'Dogs' })
+})
+
+test('another NodeBB process waits its turn, and deletes a category only once', async () => {
+  const forum = await createForum({ name: 'Cats', cluster: true, settings: { 'delete-or-disable': 'on' } })
+  forum.objects['modmin:lock:groups'] = { taken: 1 }
+
+  const rename = forum.call('editCategory', { cid: 5, data: { name: 'Dogs' } })
+  await forum.settle()
+  assert.strictEqual(forum.objects['category:5'].name, 'Cats')
+
+  delete forum.objects['modmin:lock:groups']
+  await rename
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.strictEqual(forum.objects['modmin:cid:group'][5], 'Dogs')
+  assert.strictEqual(forum.objects['modmin:lock:groups'], undefined)
+
+  forum.objects['modmin:lock:purge:5'] = { taken: 1 }
+  await assert.rejects(forum.call('deleteCategory', { cid: 5 }), /error_already_deleting/)
+  assert.deepStrictEqual(forum.purged, [])
 })

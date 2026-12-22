@@ -5,6 +5,8 @@ const path = require('node:path')
 const root = path.join(__dirname, '..')
 
 function loadLibrary (fakes) {
+  fakes = { nconf: { get: () => undefined }, ...fakes }
+
   // Any module the test doesn't fake is an object of no-op functions.
   const noop = new Proxy({}, { get: () => async () => {} })
   const original = require.main.require
@@ -25,7 +27,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1))
 // A small forum in memory: a category (cid 5) and its group, with NodeBB's
 // habit of firing action hooks without waiting for them. Its socket methods
 // are called as an administrator.
-async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true }) {
+async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false }) {
   const objects = {
     'category:5': { cid: 5, name, description: 'About', icon, disabled: 0 },
     'modmin:cid:group': { 5: group },
@@ -34,6 +36,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
   }
   const groups = new Set(['administrators', group, ...moreGroups])
   const closed = []
+  const given = []
   const purged = []
   const forgotten = []
   const joined = []
@@ -46,6 +49,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
   const sockets = {}
 
   const fakes = {
+    nconf: { get: key => key === 'isCluster' ? cluster : '' },
     './src/user': {
       isAdministrator: async () => true,
       isAdminOrGlobalMod: async () => true,
@@ -54,7 +58,8 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
     './src/privileges': {
       categories: {
         rescind: async (privileges, cids, groups) => { closed.push(...[].concat(cids).map(Number).filter(() => [].concat(groups).includes('fediverse'))) },
-        give: async () => {
+        give: async (privileges, cid, group) => {
+          given.push([Number(cid), group, ...privileges])
           if (!failing) return
           failing = false
           throw new Error('no database')
@@ -68,10 +73,23 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       getObject: async key => ({ ...objects[key] }),
       getObjectField: async (key, field) => (objects[key] || {})[field],
       getObjectFields: async key => ({ ...objects[key] }),
-      setObjectField: async (key, field, value) => { objects[key][field] = value },
+      setObjectField: async (key, field, value) => {
+        objects[key] = objects[key] || {}
+        objects[key][field] = value
+      },
       deleteObjectField: async (key, field) => { delete objects[key][field] },
       deleteObjectFields: async (key, fields) => { fields.forEach(field => delete objects[key][field]) },
       getSortedSetRange: async () => [],
+      // The members of a privilege's own group.
+      isMemberOfSortedSets: async (keys, value) => keys.map(key => (members[key.slice('group:'.length, -':members'.length)] || []).includes(value)),
+      incrObjectField: async (key, field) => {
+        objects[key] = objects[key] || {}
+        objects[key][field] = (objects[key][field] || 0) + 1
+        return objects[key][field]
+      },
+      pttl: async () => 1000,
+      pexpire: async () => {},
+      delete: async key => { delete objects[key] },
     },
     './src/categories': {
       exists: async cids => Array.isArray(cids) ? cids.map(cid => !!objects[`category:${cid}`]) : !!objects[`category:${cids}`],
@@ -104,7 +122,6 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       systemGroups: ['administrators'],
       ephemeralGroups: ['guests', 'spiders', 'fediverse'],
       clearCache: () => {},
-      isMemberOfGroups: async (group, names) => names.map(name => (members[name] || []).includes(group)),
       create: async ({ name }) => {
         await pause()
         if (groups.has(name)) throw new Error('[[error:group-already-exists]]')
@@ -135,6 +152,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       slugTaken: async name => !slugify(name) || [...groups].some(group => slugify(group) === slugify(name)),
     },
     './src/slugify': slugify,
+    './src/utils': { isNumber: value => !isNaN(parseFloat(value)) && isFinite(value) },
     './src/cache': { del: key => { forgotten.push(key) } },
     './src/socket.io/plugins': sockets,
     winston: { warn () {}, info () {}, error () {} },
@@ -143,6 +161,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
   library = loadLibrary(fakes)
 
   await library.load({ router: {} })
+  await new Promise(resolve => setTimeout(resolve, 20))
 
   return {
     library,
@@ -150,6 +169,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
     groups,
     purged,
     closed,
+    given,
     forgotten,
     joined,
     call: (method, data) => sockets.modmin.categories[method]({ uid: 1, ip: '127.0.0.1' }, data),
