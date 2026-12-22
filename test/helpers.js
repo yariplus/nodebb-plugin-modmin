@@ -36,6 +36,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
   }
   const groups = new Set(['administrators', group, ...moreGroups])
   const closed = []
+  const given = []
   const purged = []
   const forgotten = []
   const joined = []
@@ -57,7 +58,8 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
     './src/privileges': {
       categories: {
         rescind: async (privileges, cids, groups) => { closed.push(...[].concat(cids).map(Number).filter(() => [].concat(groups).includes('fediverse'))) },
-        give: async () => {
+        give: async (privileges, cid, group) => {
+          given.push([Number(cid), group, ...privileges])
           if (!failing) return
           failing = false
           throw new Error('no database')
@@ -78,6 +80,8 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       deleteObjectField: async (key, field) => { delete objects[key][field] },
       deleteObjectFields: async (key, fields) => { fields.forEach(field => delete objects[key][field]) },
       getSortedSetRange: async () => [],
+      // The members of a privilege's own group.
+      isMemberOfSortedSets: async (keys, value) => keys.map(key => (members[key.slice('group:'.length, -':members'.length)] || []).includes(value)),
       incrObjectField: async (key, field) => {
         objects[key] = objects[key] || {}
         objects[key][field] = (objects[key][field] || 0) + 1
@@ -118,7 +122,6 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       systemGroups: ['administrators'],
       ephemeralGroups: ['guests', 'spiders', 'fediverse'],
       clearCache: () => {},
-      isMemberOfGroups: async (group, names) => names.map(name => (members[name] || []).includes(group)),
       create: async ({ name }) => {
         await pause()
         if (groups.has(name)) throw new Error('[[error:group-already-exists]]')
@@ -149,6 +152,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       slugTaken: async name => !slugify(name) || [...groups].some(group => slugify(group) === slugify(name)),
     },
     './src/slugify': slugify,
+    './src/utils': { isNumber: value => !isNaN(parseFloat(value)) && isFinite(value) },
     './src/cache': { del: key => { forgotten.push(key) } },
     './src/socket.io/plugins': sockets,
     winston: { warn () {}, info () {}, error () {} },
@@ -165,6 +169,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
     groups,
     purged,
     closed,
+    given,
     forgotten,
     joined,
     call: (method, data) => sockets.modmin.categories[method]({ uid: 1, ip: '127.0.0.1' }, data),

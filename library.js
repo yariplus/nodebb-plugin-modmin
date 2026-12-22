@@ -55,6 +55,9 @@ const assignedGroupPrivileges = [
   'topics:delete',
 ].map(privilege => `groups:${privilege}`)
 
+// The same ones for single users, which 1.3 gave to the groups by mistake.
+const assignedUserPrivileges = assignedGroupPrivileges.map(privilege => privilege.replace('groups:', ''))
+
 // Groups NodeBB gives access to new categories by default. Closing a
 // category to everyone but its group takes their access away.
 const defaultGroups = ['registered-users', 'guests', 'spiders', 'fediverse']
@@ -98,13 +101,6 @@ let categoryPrivilegeMap = new Map()
 exports.load = async function ({ router }) {
   await migrateSettings()
 
-  // Not waited for, since NodeBB gives up on plugins that start too slowly.
-  // Later changes to the groups wait for it instead.
-  inOrder(async () => {
-    await upgradeGroupLinks()
-    await cleanGroupLinks()
-  }).catch(err => winston.error(`[modmin] Could not repair the links between categories and groups: ${err.message}`))
-
   routeHelpers.setupPageRoute(router, '/modmin', render)
   routeHelpers.setupPageRoute(router, '/modmin/category/:cid?/:slug?', render)
   routeHelpers.setupAdminPageRoute(router, '/admin/plugins/modmin', renderConfig)
@@ -121,6 +117,12 @@ exports.load = async function ({ router }) {
       deleteCategory: managerMethod(deleteCategory),
     },
   }
+
+  const repaired = repairGroupLinks().catch(err => winston.error(`[modmin] Could not repair the links between categories and groups: ${err.message}`))
+
+  // Nobody can use the forum yet, unless other processes are already running.
+  // This comes last because NodeBB goes on without plugins that take too long.
+  if (!nconf.get('isCluster')) await repaired
 }
 
 exports.addCategoryPrivileges = async function (data) {
@@ -404,7 +406,7 @@ async function requireCategory (cid) {
 // By now the change is made, so a problem here shouldn't look like it failed.
 async function logEvent (socket, type, data) {
   try {
-    await Events.log({ type: `modmin-${type}`, uid: socket.uid, ip: socket.ip, ...data })
+    await Events.log({ type, uid: socket.uid, ip: socket.ip, ...data })
   } catch (err) {
     winston.error(`[modmin] Could not log an event: ${err.message}`)
   }
@@ -464,10 +466,7 @@ async function setPrivilege (socket, { cid, member, privilege, set }) {
 
   await Privileges.categories[set ? 'give' : 'rescind'](privileges, cid, member)
 
-  await Events.log({
-    uid,
-    type: 'privilege-change',
-    ip: socket.ip,
+  await logEvent(socket, 'privilege-change', {
     privilege: privileges.toString(),
     cid,
     action: set ? 'grant' : 'rescind',
@@ -536,7 +535,7 @@ async function copyPrivilegesToChildren (socket, { cid }) {
     copied.push(parseInt(childCid, 10))
   }
 
-  await logEvent(socket, 'privileges-copy', { cid, to: copied.join(','), privilege: privileges.toString() })
+  await logEvent(socket, 'modmin-privileges-copy', { cid, to: copied.join(','), privilege: privileges.toString() })
 }
 
 async function copyPrivilegesFrom (socket, data) {
@@ -556,7 +555,7 @@ async function copyPrivilegesFrom (socket, data) {
   const privileges = getCopyablePrivileges(isAdmin, settings)
 
   await copyPrivileges(fromCid, toCid, privileges, uid, isAdmin)
-  await logEvent(socket, 'privileges-copy', { cid: toCid, from: fromCid, privilege: privileges.toString() })
+  await logEvent(socket, 'modmin-privileges-copy', { cid: toCid, from: fromCid, privilege: privileges.toString() })
 }
 
 // Category fields from the dialog. Core trusts them since normally only admins
@@ -663,7 +662,7 @@ function isUnsafeGroupName (name) {
 async function checkNewGroupName (name, cid) {
   // NodeBB doesn't allow slashes, colons or names made only of symbols either,
   // but its own error has no text.
-  if (isUnsafeGroupName(name) || /[/:]/.test(name) || !slugify(name)) throw new Error('[[modmin:error_group_name]]')
+  if (isUnsafeGroupName(name) || utils.isNumber(name) || /[/:]/.test(name) || !slugify(name)) throw new Error('[[modmin:error_group_name]]')
 
   Groups.validateGroupName(name)
 
@@ -792,7 +791,7 @@ async function addCategory (socket, data) {
     prepare: cid => giveManagement(cid, [uid, owner], settings),
   })
 
-  await logEvent(socket, 'category-create', { cid: category.cid, name: category.name, owner, disabled: disable ? 1 : 0, group: withGroup ? 1 : 0 })
+  await logEvent(socket, 'modmin-category-create', { cid: category.cid, name: category.name, owner, disabled: disable ? 1 : 0, group: withGroup ? 1 : 0 })
 
   if (disable) await notifyAdmins(category, uid)
 
@@ -849,7 +848,7 @@ async function addSubcategory (socket, data) {
     },
   })
 
-  await logEvent(socket, 'category-create', { cid: category.cid, parentCid: cid, name: category.name, owner, group: withGroup ? 1 : 0 })
+  await logEvent(socket, 'modmin-category-create', { cid: category.cid, parentCid: cid, name: category.name, owner, group: withGroup ? 1 : 0 })
 
   return { cid: category.cid }
 }
@@ -877,7 +876,7 @@ async function editCategory (socket, { cid, data }) {
     await Categories.update({ [cid]: fields })
   }
 
-  await logEvent(socket, 'category-edit', { cid, ...fields })
+  await logEvent(socket, 'modmin-category-edit', { cid, ...fields })
 }
 
 // Makes the caller an owner of the category's group, creating it if needed.
@@ -897,7 +896,7 @@ async function addGroup (socket, { cid }) {
     if (assigned) {
       await Groups.join(assigned, uid)
       await Groups.ownership.grant(uid, assigned)
-      await logEvent(socket, 'group-owner', { cid, group: assigned })
+      await logEvent(socket, 'modmin-group-owner', { cid, group: assigned })
       return
     }
 
@@ -917,7 +916,7 @@ async function addGroup (socket, { cid }) {
       throw err
     }
 
-    await logEvent(socket, 'group-create', { cid, group: name })
+    await logEvent(socket, 'modmin-group-create', { cid, group: name })
   })
 }
 
@@ -980,7 +979,7 @@ async function deleteCategory (socket, { cid, purge }) {
     // Drop them from the user's list, same as if they had been deleted.
     await Privileges.categories.rescind(['modmin'], [cid, ...ownChildren], uid)
 
-    await logEvent(socket, 'category-disable', { cid, children: ownChildren.join(',') })
+    await logEvent(socket, 'modmin-category-disable', { cid, children: ownChildren.join(',') })
 
     return { purged: false, managesMore: await managesAny(uid) }
   }
@@ -1055,12 +1054,12 @@ async function withLock (name, change, takenError) {
   const key = `modmin:lock:${name}`
 
   while (await Database.incrObjectField(key, 'taken') !== 1) {
-    if (takenError) throw new Error(takenError)
-
     // The other process may have stopped before it could set the time limit. A
     // key without one gives -1 on Redis, and minus the current time elsewhere.
     const left = await Database.pttl(key)
     if (left === -1 || left < -365 * day) await Database.pexpire(key, lockTime)
+
+    if (takenError) throw new Error(takenError)
 
     await new Promise(resolve => setTimeout(resolve, 100))
   }
@@ -1206,67 +1205,115 @@ function logUnlinkError (err) {
   winston.error(`[modmin] Could not unlink a category and its group: ${err.message}`)
 }
 
-// Removes links that lead nowhere: to deleted groups, from deleted categories,
-// and to a group that already belongs to another category. The hooks above
-// can't remove them while the plugin is off, and 1.3 left all three behind.
-async function cleanGroupLinks () {
-  const map = await Database.getObject(groupMapKey) || {}
-  const cids = Object.keys(map).sort((a, b) => a - b)
-  if (!cids.length) return
+// How long to wait for the hook above after someone renames a group.
+const renameTime = 15 * 1000
 
-  const [categoryExists, groupExists] = await Promise.all([
-    Categories.exists(cids),
-    Promise.all(cids.map(cid => Groups.exists(map[cid]))),
-  ])
+// Repairs what 1.3 and 2.0.0 left behind, and removes the links the hooks above
+// couldn't remove while the plugin was off.
+async function repairGroupLinks () {
+  const wrong = await findWrongLinks()
 
-  const seen = new Set()
-  const stale = cids.filter((cid, index) => {
-    if (!categoryExists[index] || !groupExists[index] || seen.has(map[cid])) return true
-    seen.add(map[cid])
-    return false
-  })
+  // A group that another process is renaming looks the same until the hook has
+  // updated its link, so look again later.
+  if (wrong.length && nconf.get('isCluster')) await new Promise(resolve => setTimeout(resolve, renameTime))
 
-  if (stale.length) {
-    await Database.deleteObjectFields(groupMapKey, stale)
-    winston.info(`[modmin] Unlinked these categories from groups that aren't theirs: ${stale.join(', ')}`)
-  }
-}
-
-// Repairs what 1.3 and 2.0.0 left behind, once.
-async function upgradeGroupLinks () {
-  const done = await Database.getObject(upgradesKey) || {}
-  if (done['group-links']) return
-
-  const userPrivileges = assignedGroupPrivileges.map(privilege => privilege.replace('groups:', ''))
-  const has = async (group, cid, privileges) => {
-    const names = privileges.map(privilege => `cid:${cid}:privileges:${privilege}`)
-    return (await Groups.isMemberOfGroups(group, names)).some(Boolean)
-  }
-
-  // When 1.3 couldn't rename a group because the new name was taken, it linked
-  // the category to the group that had the name. That one has no privileges in
-  // it. This has its own mark, because the next step takes some of the
-  // privileges away that it looks for.
-  if (!done['wrong-links']) {
-    for (const [cid, group] of await getGroupLinks()) {
-      if (!await has(group, cid, [...assignedGroupPrivileges, ...userPrivileges])) await Database.deleteObjectField(groupMapKey, cid)
+  await inOrder(async () => {
+    if (wrong.length) {
+      const still = new Map(await findWrongLinks())
+      await unlink(wrong.filter(([cid, group]) => still.get(cid) === group))
     }
 
     await Database.setObjectField(upgradesKey, 'wrong-links', 1)
+  })
+
+  await upgradeGroupPrivileges()
+
+  // 1.3 could give two categories the same group. Only the first one keeps it.
+  await inOrder(async () => {
+    const links = (await getGroupLinks()).sort(([a], [b]) => a - b)
+    const owners = new Map([...links].reverse().map(([cid, group]) => [group, cid]))
+
+    await unlink(links.filter(([cid, group]) => owners.get(group) !== cid))
+  })
+}
+
+// Finds links that lead to deleted groups, from deleted categories, or to a
+// group that isn't the category's own.
+async function findWrongLinks () {
+  const [links, done] = await Promise.all([getGroupLinks(), Database.getObject(upgradesKey)])
+  if (!links.length) return []
+
+  // When 1.3 couldn't rename a group because the new name was taken, it linked
+  // the category to the group that had the name. That one has no privileges in
+  // it. Only look for those once: an admin can also take all privileges away
+  // from the right group, and so does upgradeGroupPrivileges for groups of 1.3.
+  // 3.0.0 only set the second mark.
+  const checked = !!done && !!(done['wrong-links'] || done['group-links'])
+
+  const [categoryExists, groupExists, hasPrivileges] = await Promise.all([
+    Categories.exists(links.map(([cid]) => cid)),
+    Promise.all(links.map(([cid, group]) => Groups.exists(group))),
+    Promise.all(links.map(([cid, group]) => checked ||
+      hasPrivilege(group, cid, [...assignedGroupPrivileges, ...assignedUserPrivileges]))),
+  ])
+
+  return links.filter((link, index) => !categoryExists[index] || !groupExists[index] || !hasPrivileges[index])
+}
+
+async function unlink (links) {
+  if (!links.length) return
+
+  await Database.deleteObjectFields(groupMapKey, links.map(([cid]) => cid))
+  winston.info(`[modmin] Unlinked these categories from groups that aren't theirs: ${links.map(([cid, group]) => `${cid} (${group})`).join(', ')}`)
+}
+
+// Brings the privileges of groups made by 1.3 and 2.0.0 up to date, once.
+async function upgradeGroupPrivileges () {
+  const done = await Database.getObject(upgradesKey) || {}
+  const upgrades = ['group-links', 'crosspost'].filter(upgrade => !done[upgrade])
+  if (!upgrades.length) return
+
+  let complete = true
+
+  for (const [cid] of await getGroupLinks()) {
+    // One at a time, so changes by users don't have to wait for all of them.
+    await inOrder(async () => {
+      const group = await Database.getObjectField(groupMapKey, cid)
+      if (!group) return
+
+      // It's being renamed, so leave this for the next start.
+      if (!await Groups.exists(group)) {
+        complete = false
+        return
+      }
+
+      if (upgrades.includes('group-links')) {
+        // 1.3 gave its groups the privileges meant for single users. Those do
+        // nothing for a group, and show up as a guest in the privilege table.
+        if (await hasPrivilege(group, cid, assignedUserPrivileges)) await Privileges.categories.rescind(assignedUserPrivileges, cid, group)
+
+        // 2.0.0 closed categories to everyone but their group, but forgot the
+        // fediverse group, so other forums could still read them.
+        const access = ['groups:find', 'groups:read']
+        if (!await hasPrivilege('registered-users', cid, access) && !await hasPrivilege('guests', cid, access)) await closeCategory(cid)
+      }
+
+      // 2.0.0 didn't let its groups crosspost. When NodeBB added that, it gave it
+      // to everyone who could create topics.
+      if (upgrades.includes('crosspost') && await hasPrivilege(group, cid, ['groups:topics:create'])) {
+        await Privileges.categories.give(['groups:topics:crosspost'], cid, group)
+      }
+    })
   }
 
-  for (const [cid, group] of await getGroupLinks()) {
-    // 1.3 gave its groups the privileges meant for single users. Those do
-    // nothing for a group, and show up as a guest in the privilege table.
-    if (await has(group, cid, userPrivileges)) await Privileges.categories.rescind(userPrivileges, cid, group)
+  if (complete) await Promise.all(upgrades.map(upgrade => Database.setObjectField(upgradesKey, upgrade, 1)))
+}
 
-    // 2.0.0 closed categories to everyone but their group, but forgot the
-    // fediverse group, so other forums could still read them.
-    const access = ['groups:find', 'groups:read']
-    if (!await has('registered-users', cid, access) && !await has('guests', cid, access)) await closeCategory(cid)
-  }
-
-  await Database.setObjectField(upgradesKey, 'group-links', 1)
+// Whether a group has any of these privileges itself. Asks the database, since
+// NodeBB before 4.17 is wrong about groups with a name that starts with 0.
+async function hasPrivilege (group, cid, privileges) {
+  const keys = privileges.map(privilege => `group:cid:${cid}:privileges:${privilege}:members`)
+  return (await Database.isMemberOfSortedSets(keys, group)).some(Boolean)
 }
 
 async function getGroupLinks () {

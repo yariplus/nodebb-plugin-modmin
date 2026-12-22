@@ -1,4 +1,4 @@
-<div id="modmin" class="d-flex flex-column gap-3" data-cid="{cid}">
+<div id="modmin" class="d-flex flex-column gap-3" data-cid="{cid}" inert>
 	<h2 class="fw-semibold tracking-tight mb-0">{{tx("modmin:title")}}</h2>
 
 	<p class="text-secondary mb-0">{{tx("modmin:intro")}}</p>

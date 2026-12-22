@@ -8,15 +8,20 @@ define('forum/modmin/category', [
 ], function (alerts, bootbox, autocomplete, iconSelect, translator) {
   const Modmin = {}
 
-  // Whether the category was changed with the keyboard, so the select should
-  // have the focus again on the next page.
-  let refocusSelect = false
+  // The category that was picked with the keyboard, so the select should have
+  // the focus again on its page.
+  let refocusCid = null
 
   // The page being shown. The functions below get it as `page`, so a dialog or
   // a slow answer from an earlier page can't act on the category shown now.
   Modmin.init = function () {
     const data = ajaxify.data
-    const page = { el: $('#modmin'), cid: parseInt(data.cid, 10) || 0, data: data, left: false }
+    const page = { el: $('#modmin'), cid: parseInt(data.cid, 10) || 0, data: data, left: false, button: null }
+
+    // NodeBB can call this twice for one page, if a link was clicked again while
+    // this script was still loading.
+    if (page.el.data('ready')) return
+    page.el.data('ready', true)
 
     // The page stays on the screen, and can be clicked, while the next one loads.
     $(window).one('action:ajaxify.start', function () {
@@ -39,7 +44,12 @@ define('forum/modmin/category', [
       // Off until the dialog is open or the change is made, so a double click
       // doesn't do it twice.
       button.prop('disabled', true)
-      Promise.resolve(action(page)).catch(alerts.error).finally(() => button.prop('disabled', false))
+      page.button = button
+
+      Promise.resolve(action(page)).catch(alerts.error).finally(function () {
+        button.prop('disabled', false)
+        focusButton(page)
+      })
     })
 
     // Links to /modmin#addCategory open the dialog, also from this page. The
@@ -47,12 +57,17 @@ define('forum/modmin/category', [
     function openFromHash () {
       if (window.location.hash !== '#addCategory' || page.cid !== 0) return
 
-      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+      // NodeBB needs the page's address in the state for the back button.
+      const { pathname, search } = window.location
+      window.history.replaceState({ url: ajaxify.currentPage + search }, '', pathname + search)
       actions.addCategory(page).catch(alerts.error)
     }
 
     $(window).on('hashchange', openFromHash)
     openFromHash()
+
+    // The template turns the page off until everything above works.
+    page.el.prop('inert', false)
   }
 
   // Opens the category picked in the select.
@@ -61,35 +76,49 @@ define('forum/modmin/category', [
     let byKeyboard = false
     let timer = null
 
-    function open () {
+    // Whether the value was changed, but its page isn't loading yet.
+    let waiting = false
+
+    function cancel () {
       clearTimeout(timer)
-      timer = null
+      waiting = false
+    }
 
-      if (page.left) return
+    // The page may already be loading another category that was picked first.
+    function open () {
+      cancel()
+      if (!$.contains(document, select[0])) return
 
-      const selected = parseInt(select.val(), 10)
-      refocusSelect = byKeyboard && select.is(':focus')
-      ajaxify.go('modmin/category/' + (selected || ''))
+      const cid = parseInt(select.val(), 10) || 0
+      refocusCid = byKeyboard && select.is(':focus') ? cid : null
+      ajaxify.go('modmin/category/' + (cid || ''))
     }
 
     // Arrow keys and typing a name change the value on every key press, so wait
     // until the user has stopped before leaving the page.
     function openSoon () {
-      clearTimeout(timer)
+      cancel()
+      waiting = true
       timer = setTimeout(open, 700)
+
+      // Unless they go somewhere else first.
+      $(window).off('action:ajaxify.start', cancel).one('action:ajaxify.start', cancel)
     }
 
-    select.on('pointerdown', () => { byKeyboard = false })
+    select.on('pointerdown', function () {
+      byKeyboard = false
+      clearTimeout(timer)
+    })
     select.on('keydown', function () {
       byKeyboard = true
-      if (timer) openSoon()
+      if (waiting) openSoon()
     })
     select.on('change', () => byKeyboard ? openSoon() : open())
-    select.on('blur', () => timer && open())
+    select.on('blur', () => waiting && open())
 
     // A moment later, because NodeBB takes the focus away after loading a page.
-    if (refocusSelect) setTimeout(() => select.trigger('focus'), 0)
-    refocusSelect = false
+    if (refocusCid === page.cid) setTimeout(() => select.trigger('focus'), 0)
+    refocusCid = null
   }
 
   // Whether the user is still on the page, and hasn't gone somewhere else.
@@ -103,6 +132,13 @@ define('forum/modmin/category', [
 
   function refresh (page) {
     if (isOpen(page)) ajaxify.refresh()
+  }
+
+  // Nothing has the focus after a dialog closes, so someone using the keyboard
+  // would start at the top of the page again. Go back to the button they used.
+  function focusButton (page) {
+    if (!isOpen(page) || !page.button || $('.modal.show').length) return
+    if (document.activeElement === document.body) page.button[0].focus({ preventScroll: true })
   }
 
   function emit (method, data) {
@@ -140,7 +176,10 @@ define('forum/modmin/category', [
 
     $(window).on('action:ajaxify.start', close)
 
-    modal.on('hidden.bs.modal', () => $(window).off('action:ajaxify.start', close))
+    modal.on('hidden.bs.modal', function () {
+      $(window).off('action:ajaxify.start', close)
+      setTimeout(focusButton, 0, page)
+    })
     // Bootstrap ignores the first try if the dialog is still opening.
     modal.on('shown.bs.modal', () => left && close())
   }
@@ -377,6 +416,8 @@ define('forum/modmin/category', [
         modal.modal('hide')
       }).catch(function (err) {
         button.prop('disabled', false)
+        // Turning it off took the focus away, and Esc needs it in the dialog.
+        if (document.activeElement === document.body) button.trigger('focus')
         alerts.error(err)
       })
     }
@@ -391,14 +432,29 @@ define('forum/modmin/category', [
       picked[this.id === 'category-color' ? 'color' : 'bgColor'] = true
     })
 
-    // In the name it does nothing by itself if the form has a second text field.
-    modal.find('#category-name').on('keydown', function (ev) {
-      if (ev.key !== 'Enter' || ev.originalEvent.isComposing) return
+    // Whether Esc and Enter are meant for the list of users under the owner.
+    let inList = false
+
+    modal.find('#category-name, #category-owner').on('keydown', function (ev) {
+      inList = $('.ui-autocomplete:visible').length > 0
+
+      // Esc closes only the list. Without this it closes the dialog as well.
+      if (inList && ev.key === 'Escape') ev.stopPropagation()
+
+      // Enter does nothing by itself if the form has a second text field.
+      if (inList || ev.key !== 'Enter' || ev.originalEvent.isComposing) return
       ev.preventDefault()
       submit()
+    }).on('keyup', function (ev) {
+      if (inList && ev.key === 'Escape') ev.stopPropagation()
     })
 
+    let picking = false
+
     modal.find('#category-icon').on('click', function () {
+      if (picking) return
+      picking = true
+
       const button = $(this)
 
       iconSelect.init(button.find('i'))
@@ -406,12 +462,17 @@ define('forum/modmin/category', [
       // The next dialog to close is the icon picker, or this one if the user
       // has already left. Go back to where the keyboard was.
       $(document).one('hidden.bs.modal', function () {
+        picking = false
         keepFocusIn(modal)
         button.trigger('focus')
       })
     })
 
-    modal.on('hidden.bs.modal', closeIconPicker)
+    modal.on('hidden.bs.modal', function () {
+      // The icon picker can't be closed yet if it's still opening.
+      if (picking) $(document).one('shown.bs.modal', closeIconPicker)
+      closeIconPicker()
+    })
 
     modal.on('shown.bs.modal', function () {
       modal.find('#category-name').trigger('focus')
