@@ -925,24 +925,40 @@ async function addGroup (socket, { cid }) {
   })
 }
 
-// Removes topics that were only crossposted into this category, so purging it
-// doesn't purge them from their real category.
-async function removeCrossposts (cid) {
-  const tids = await Database.getSortedSetRange([`cid:${cid}:tids`, `cid:${cid}:tids:pinned`], 0, -1)
-  const topics = await Topics.getTopicsFields(tids, ['tid', 'cid'])
-  const foreign = topics.filter(topic => topic && topic.tid && String(topic.cid) !== String(cid)).map(topic => topic.tid)
-  if (!foreign.length) return
+// Purges the topics of a category. The ones that were only crossposted into it
+// stay in their own category. Returns whether there were any topics.
+async function purgeTopics (cid, uid) {
+  const keys = [`cid:${cid}:tids`, `cid:${cid}:tids:pinned`]
+  let found = false
 
-  const ids = (await Database.getSortedSetsMembers(foreign.map(tid => `tid:${tid}:crossposts`))).flat()
-  const crossposts = (await Database.getObjects(ids.map(id => `crosspost:${id}`)))
-    .filter(crosspost => crosspost && String(crosspost.cid) === String(cid))
+  while (true) {
+    const tids = await Database.getSortedSetRange(keys, 0, 99)
+    if (!tids.length) return found
+    found = true
 
-  for (const crosspost of crossposts) {
-    await Topics.crossposts.remove(crosspost.tid, crosspost.cid, crosspost.uid)
+    const topics = (await Topics.getTopicsFields([...new Set(tids)], ['tid', 'cid'])).filter(topic => topic && topic.tid)
+    const isOwn = topic => String(topic.cid) === String(cid)
+
+    await removeCrossposts(cid, topics.filter(topic => !isOwn(topic)).map(topic => topic.tid))
+    await Topics.purgePostsAndTopic(topics.filter(isOwn).map(topic => topic.tid), uid)
+    await Database.sortedSetRemove(keys, tids)
   }
+}
 
-  // Catch any crossposts the records missed, too.
-  await Database.sortedSetRemove([`cid:${cid}:tids`, `cid:${cid}:tids:pinned`], foreign)
+async function removeCrossposts (cid, tids) {
+  const ids = (await Database.getSortedSetsMembers(tids.map(tid => `tid:${tid}:crossposts`))).flat()
+  const crossposts = await Database.getObjects(ids.map(id => `crosspost:${id}`))
+
+  for (const [i, crosspost] of crossposts.entries()) {
+    if (!crosspost || String(crosspost.cid) !== String(cid)) continue
+
+    try {
+      await Topics.crossposts.remove(crosspost.tid, crosspost.cid, crosspost.uid)
+    } catch (err) {
+      // It's fine if someone else just removed it.
+      if (await Database.exists(`crosspost:${ids[i]}`)) throw err
+    }
+  }
 }
 
 // Categories being purged right now.
@@ -1026,8 +1042,17 @@ async function purgeCategory (socket, cid) {
 
     const name = await Categories.getCategoryField(cid, 'name')
 
-    await removeCrossposts(cid)
     await Events.log({ type: 'category-purge', uid, ip: socket.ip, cid, name })
+
+    // Core purges every topic it finds in a category, even if it was only
+    // crossposted there, so take them all out first. One that was sent just
+    // before the category was disabled can still arrive, so go on until a
+    // second has passed without any.
+    await purgeTopics(cid, uid)
+    do {
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    } while (await purgeTopics(cid, uid))
+
     await Categories.purge(cid, uid)
   } catch (err) {
     // Managers can't enable a category, so don't leave it hidden.

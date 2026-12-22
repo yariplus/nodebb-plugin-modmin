@@ -27,7 +27,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1))
 // A small forum in memory: a category (cid 5) and its group, with NodeBB's
 // habit of firing action hooks without waiting for them. Its socket methods
 // are called as an administrator.
-async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false }) {
+async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false, sets = {} }) {
   const objects = {
     'category:5': { cid: 5, name, description: 'About', icon, disabled: 0 },
     'modmin:cid:group': { 5: group },
@@ -79,7 +79,13 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       },
       deleteObjectField: async (key, field) => { delete objects[key][field] },
       deleteObjectFields: async (key, fields) => { fields.forEach(field => delete objects[key][field]) },
-      getSortedSetRange: async () => [],
+      getObjects: async keys => keys.map(key => objects[key] || null),
+      exists: async key => !!objects[key],
+      getSortedSetRange: async (keys, start, stop) => [].concat(keys).flatMap(key => sets[key] || []).slice(start, stop + 1),
+      getSortedSetsMembers: async keys => keys.map(key => sets[key] || []),
+      sortedSetRemove: async (keys, values) => {
+        for (const key of keys) if (sets[key]) sets[key] = sets[key].filter(value => !values.includes(value))
+      },
       // The members of a privilege's own group.
       isMemberOfSortedSets: async (keys, value) => keys.map(key => (members[key.slice('group:'.length, -':members'.length)] || []).includes(value)),
       incrObjectField: async (key, field) => {
@@ -112,12 +118,29 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       },
       purge: async cid => {
         await pause()
+        // NodeBB doesn't look at which category these topics belong to.
+        for (const tid of [...(sets[`cid:${cid}:tids`] || []), ...(sets[`cid:${cid}:tids:pinned`] || [])]) delete objects[`topic:${tid}`]
         delete objects[`category:${cid}`]
         purged.push(cid)
         library.categoryDelete({ cid })
       },
     },
-    './src/topics': { getTopicsFields: async () => [] },
+    './src/topics': {
+      getTopicsFields: async tids => tids.map(tid => objects[`topic:${tid}`] || null),
+      purgePostsAndTopic: async tids => {
+        await pause()
+        tids.forEach(tid => delete objects[`topic:${tid}`])
+      },
+      crossposts: {
+        remove: async (tid, cid) => {
+          const id = sets[`tid:${tid}:crossposts`].find(id => String(objects[`crosspost:${id}`].cid) === String(cid))
+          delete objects[`crosspost:${id}`]
+          for (const [key, value] of [[`tid:${tid}:crossposts`, id], [`cid:${cid}:tids`, tid]]) {
+            sets[key] = (sets[key] || []).filter(other => other !== value)
+          }
+        },
+      },
+    },
     './src/groups': {
       systemGroups: ['administrators'],
       ephemeralGroups: ['guests', 'spiders', 'fediverse'],
@@ -166,6 +189,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
   return {
     library,
     objects,
+    sets,
     groups,
     purged,
     closed,
