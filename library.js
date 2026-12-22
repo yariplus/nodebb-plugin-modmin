@@ -11,6 +11,7 @@ const Categories = require.main.require('./src/categories')
 const Topics = require.main.require('./src/topics')
 const Database = require.main.require('./src/database')
 const Groups = require.main.require('./src/groups')
+const Messaging = require.main.require('./src/messaging')
 const Events = require.main.require('./src/events')
 const Notifications = require.main.require('./src/notifications')
 const SocketPlugins = require.main.require('./src/socket.io/plugins')
@@ -644,15 +645,18 @@ async function giveManagement (cid, uids, settings) {
 // inside inOrder, so nobody else can take the name in the meantime.
 async function createGroup ({ cid, name, ownerUid, userTitleEnabled }) {
   await checkNewGroupName(name, cid)
-  if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
+  await checkNoSuchGroup(name)
 
   // NodeBB reserves the handle of an existing category.
   if (await Meta.slugTaken(name)) throw new Error(cid ? '[[modmin:group_name_reserved]]' : '[[modmin:group_exists]]')
 
+  // If a group with this name existed earlier, NodeBB versions before 4.17 don't
+  // forget its privileges, or that the owner wasn't a member.
+  const groups = await Database.getSortedSetRange('groups:createtime', 0, -1)
+  Cache.del(groups.filter(Groups.isPrivilegeGroup).map(group => `group:${group}:members`))
+
   await Groups.create({ name, ownerUid, userTitleEnabled: userTitleEnabled ? 1 : 0 })
 
-  // Before 4.17 NodeBB doesn't forget that the owner wasn't a member, if a
-  // group with this name existed earlier.
   Groups.clearCache(ownerUid, [name])
 }
 
@@ -677,13 +681,27 @@ async function checkNewGroupName (name, cid) {
   if (links.some(([linkedCid, group]) => group === name && linkedCid !== String(cid))) throw new Error('[[modmin:group_exists]]')
 }
 
+// Throws if there is a group with this name, or if there was one and the forum
+// would treat a new group with its name as the old one.
+async function checkNoSuchGroup (name) {
+  if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
+
+  // NodeBB leaves deleted groups in these settings, and before 4.17 also in the
+  // public chat rooms they had access to.
+  const settings = ['groupsExemptFromPostQueue', 'groupsExemptFromNewUserRestrictions', 'groupsExemptFromMaintenanceMode']
+  const roomIds = await Database.getSortedSetRange('chat:rooms:public', 0, -1)
+  const rooms = await Messaging.getRoomsData(roomIds, ['groups'])
+
+  const lists = [...settings.map(setting => Meta.config[setting]), ...rooms.map(room => room && room.groups)]
+  if (lists.some(groups => groups && groups.includes(name))) throw new Error('[[modmin:error_group_name_left]]')
+}
+
 // Throws if the category's group can't be renamed to `name`.
 async function checkGroupRename (group, name, cid) {
   if (group === name) return
 
   await checkNewGroupName(name, cid)
-
-  if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
+  await checkNoSuchGroup(name)
 
   // Changing only the case keeps the same slug, so allow that.
   if (slugify(name) !== slugify(group) && await Meta.slugTaken(name)) throw new Error('[[modmin:group_exists]]')
@@ -910,15 +928,13 @@ async function addGroup (socket, { cid }) {
 
     // No group yet. Only make one if the name is free. Never take over an
     // unrelated group with the same name.
-    const [{ name, parentCid }, settings] = await Promise.all([
-      Categories.getCategoryFields(cid, ['name', 'parentCid']),
-      getSettings(),
-    ])
+    const name = await Categories.getCategoryField(cid, 'name')
 
     await createGroup({ cid, name, ownerUid: uid })
 
     try {
-      await assignGroup({ cid, name, rescindDefaults: parentCid > 0 || settings.isOn('rescind-defaults') })
+      // Leave everyone else's access as it is. People may be using the category.
+      await assignGroup({ cid, name })
     } catch (err) {
       await Groups.destroy([name])
       throw err

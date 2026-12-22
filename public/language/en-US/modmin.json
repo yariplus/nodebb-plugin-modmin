@@ -54,6 +54,7 @@
   "group_exists": "A user, group or category already uses this name.",
   "group_name_reserved": "Can't make a group with this name, because a user or the category's own handle already uses it. An administrator can change the handle in the category settings.",
   "error_group_name": "The category's group can't have this name. Don't use slashes or colons, or a name that is only a number or only symbols.",
+  "error_group_name_left": "The forum's settings or a chat room still use a deleted group with this name. Choose another name, or ask an administrator.",
   "error_name": "The category needs a name.",
   "error_revoke_self": "You can't revoke your own Manage Category privilege.",
   "error_no_group_privileges": "You can't change any group privileges here. Ask an administrator.",

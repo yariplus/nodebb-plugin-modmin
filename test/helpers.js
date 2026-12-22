@@ -27,7 +27,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1))
 // A small forum in memory: a category (cid 5) and its group, with NodeBB's
 // habit of firing action hooks without waiting for them. Its socket methods
 // are called as an administrator.
-async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false, sets = {}, created = () => {} }) {
+async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false, sets = {}, created = () => {}, config = {} }) {
   const objects = {
     'category:5': { cid: 5, name, description: 'About', icon, disabled: 0 },
     'modmin:cid:group': { 5: group },
@@ -81,7 +81,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       deleteObjectFields: async (key, fields) => { fields.forEach(field => delete objects[key][field]) },
       getObjects: async keys => keys.map(key => objects[key] || null),
       exists: async key => !!objects[key],
-      getSortedSetRange: async (keys, start, stop) => [].concat(keys).flatMap(key => sets[key] || []).slice(start, stop + 1),
+      getSortedSetRange: async (keys, start, stop) => [].concat(keys).flatMap(key => sets[key] || []).slice(start, stop + 1 || undefined),
       getSortedSetsMembers: async keys => keys.map(key => sets[key] || []),
       sortedSetRemove: async (keys, values) => {
         for (const key of keys) if (sets[key]) sets[key] = sets[key].filter(value => !values.includes(value))
@@ -174,12 +174,14 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       ownership: { grant: async () => {} },
     },
     './src/meta': {
+      config,
       settings: { get: async () => ({ ...settings }) },
       slugTaken: async name => !slugify(name) || [...groups].some(group => slugify(group) === slugify(name)),
     },
     './src/slugify': slugify,
     './src/utils': { isNumber: value => !isNaN(parseFloat(value)) && isFinite(value) },
-    './src/cache': { del: key => { forgotten.push(key) } },
+    './src/messaging': { getRoomsData: async ids => ids.map(id => objects[`chat:room:${id}`]) },
+    './src/cache': { del: keys => { forgotten.push(...[].concat(keys)) } },
     './src/socket.io/plugins': sockets,
     winston: { warn () {}, info () {}, error () {} },
   }

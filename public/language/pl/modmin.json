@@ -54,6 +54,7 @@
   "group_exists": "Ta nazwa jest już używana przez użytkownika, grupę lub kategorię.",
   "group_name_reserved": "Nie można utworzyć grupy o tej nazwie, ponieważ używa jej już użytkownik albo identyfikator (handle) kategorii. Administrator może zmienić identyfikator w ustawieniach kategorii.",
   "error_group_name": "Grupa tej kategorii nie może mieć takiej nazwy. Nazwa nie może zawierać ukośników ani dwukropków ani składać się z samej liczby lub samych symboli.",
+  "error_group_name_left": "Ustawienia forum lub pokój czatu nadal używają usuniętej grupy o tej nazwie. Wybierz inną nazwę lub poproś administratora.",
   "error_name": "Kategoria musi mieć nazwę.",
   "error_revoke_self": "Nie możesz odebrać sobie uprawnienia do zarządzania kategorią.",
   "error_no_group_privileges": "Żadnego z uprawnień grup nie można tu zmienić. Poproś administratora.",

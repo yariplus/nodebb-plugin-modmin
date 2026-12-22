@@ -54,7 +54,9 @@ A category can be created together with a group of the same name. The group gets
 
 Renaming the category renames its group, and the other way round. The group's badge follows the category's name until someone changes the badge. A manager can only rename a category that has a group to a name the group can take: not one that's in use, contains a slash or colon, or is only a number or only symbols. If an administrator renames it in the admin panel to a name that is already used or isn't a valid group name, the category is renamed and the group keeps its old name.
 
-NodeBB 4 does not allow a group to share a name with a category that already exists. The group therefore has to be created with the category. **Become Group Owner** makes you an owner of a category's existing group, but it cannot create a group for a category that has none unless an administrator first changes the category's handle.
+NodeBB 4 does not allow a group to share a name with a category that already exists. The group therefore has to be created with the category. **Become Group Owner** makes you an owner of a category's existing group. If the category has none, it can only create one when the category has been renamed since it was made, or after an administrator changes its handle. Everyone else keeps the access they have.
+
+A new group can't take the name of a deleted group that the forum's settings or a public chat room still list, because it would get what the old one had.
 
 ## Letting every user run their own categories
 
