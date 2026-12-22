@@ -1269,9 +1269,7 @@ async function unlink (links) {
 
 // Brings the privileges of groups made by 1.3 and 2.0.0 up to date, once.
 async function upgradeGroupPrivileges () {
-  const done = await Database.getObject(upgradesKey) || {}
-  const upgrades = ['group-links', 'crosspost'].filter(upgrade => !done[upgrade])
-  if (!upgrades.length) return
+  if (await Database.getObjectField(upgradesKey, 'group-links')) return
 
   let complete = true
 
@@ -1287,26 +1285,23 @@ async function upgradeGroupPrivileges () {
         return
       }
 
-      if (upgrades.includes('group-links')) {
-        // 1.3 gave its groups the privileges meant for single users. Those do
-        // nothing for a group, and show up as a guest in the privilege table.
-        if (await hasPrivilege(group, cid, assignedUserPrivileges)) await Privileges.categories.rescind(assignedUserPrivileges, cid, group)
+      // 1.3 gave its groups the privileges meant for single users. Those do
+      // nothing for a group, and show up as a guest in the privilege table.
+      if (await hasPrivilege(group, cid, assignedUserPrivileges)) await Privileges.categories.rescind(assignedUserPrivileges, cid, group)
 
-        // 2.0.0 closed categories to everyone but their group, but forgot the
-        // fediverse group, so other forums could still read them.
-        const access = ['groups:find', 'groups:read']
-        if (!await hasPrivilege('registered-users', cid, access) && !await hasPrivilege('guests', cid, access)) await closeCategory(cid)
-      }
+      // 2.0.0 closed categories to everyone but their group, but forgot the
+      // fediverse group, so other forums could still read them.
+      const access = ['groups:find', 'groups:read']
+      if (!await hasPrivilege('registered-users', cid, access) && !await hasPrivilege('guests', cid, access)) await closeCategory(cid)
 
-      // 2.0.0 didn't let its groups crosspost. When NodeBB added that, it gave it
-      // to everyone who could create topics.
-      if (upgrades.includes('crosspost') && await hasPrivilege(group, cid, ['groups:topics:create'])) {
+      // 2.0.0 didn't let its groups crosspost, so in a closed category nobody can.
+      if (await hasPrivilege(group, cid, ['groups:topics:create'])) {
         await Privileges.categories.give(['groups:topics:crosspost'], cid, group)
       }
     })
   }
 
-  if (complete) await Promise.all(upgrades.map(upgrade => Database.setObjectField(upgradesKey, upgrade, 1)))
+  if (complete) await Database.setObjectField(upgradesKey, 'group-links', 1)
 }
 
 // Whether a group has any of these privileges itself. Asks the database, since

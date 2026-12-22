@@ -41,6 +41,9 @@ define('forum/modmin/category', [
 
       if (page.left) return alerts.error('[[modmin:error_page_left]]')
 
+      // The button can still have the focus while its dialog opens.
+      if (isDialogOpen()) return
+
       // Off until the dialog is open or the change is made, so a double click
       // doesn't do it twice.
       button.prop('disabled', true)
@@ -134,10 +137,16 @@ define('forum/modmin/category', [
     if (isOpen(page)) ajaxify.refresh()
   }
 
+  // Bootstrap marks the page as soon as a dialog starts to open, and the dialog
+  // a moment later.
+  function isDialogOpen () {
+    return $('.modal.show, .modal-open').length > 0
+  }
+
   // Nothing has the focus after a dialog closes, so someone using the keyboard
   // would start at the top of the page again. Go back to the button they used.
   function focusButton (page) {
-    if (!isOpen(page) || !page.button || $('.modal.show').length) return
+    if (!isOpen(page) || !page.button || isDialogOpen()) return
     if (document.activeElement === document.body) page.button[0].focus({ preventScroll: true })
   }
 
@@ -450,6 +459,7 @@ define('forum/modmin/category', [
     })
 
     let picking = false
+    let closed = false
 
     modal.find('#category-icon').on('click', function () {
       if (picking) return
@@ -458,6 +468,9 @@ define('forum/modmin/category', [
       const button = $(this)
 
       iconSelect.init(button.find('i'))
+
+      // It can't be closed yet while it's opening, so that waits until now.
+      $(document).one('shown.bs.modal', () => { if (closed) closeIconPicker() })
 
       // The next dialog to close is the icon picker, or this one if the user
       // has already left. Go back to where the keyboard was.
@@ -469,8 +482,7 @@ define('forum/modmin/category', [
     })
 
     modal.on('hidden.bs.modal', function () {
-      // The icon picker can't be closed yet if it's still opening.
-      if (picking) $(document).one('shown.bs.modal', closeIconPicker)
+      closed = true
       closeIconPicker()
     })
 

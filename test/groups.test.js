@@ -163,15 +163,12 @@ test('groups made by 1.3 stay linked after the repair took their old privileges 
   assert.deepStrictEqual(links(await twoCategories({ upgraded: true })), { 5: 'Cats', 6: 'New' })
 })
 
-test('groups that can create topics can crosspost too, once', async () => {
+test('groups of 2.0.0 that can create topics can crosspost too', async () => {
   const members = { 'cid:5:privileges:groups:topics:create': ['Cats'] }
-  const more = { 'modmin:upgrades': { 'group-links': 1 } }
-  const forum = await createForum({ name: 'Cats', members, more })
 
-  assert.deepStrictEqual(forum.given, [[5, 'Cats', 'groups:topics:crosspost']])
-
-  more['modmin:upgrades'] = forum.objects['modmin:upgrades']
-  assert.deepStrictEqual((await createForum({ name: 'Cats', members, more })).given, [])
+  assert.deepStrictEqual((await createForum({ name: 'Cats', members, upgraded: false })).given, [[5, 'Cats', 'groups:topics:crosspost']])
+  // Later versions gave it to them, so an admin took it away.
+  assert.deepStrictEqual((await createForum({ name: 'Cats', members, upgraded: true })).given, [])
 })
 
 test('a group another process is renaming during the repair stays linked', async t => {
