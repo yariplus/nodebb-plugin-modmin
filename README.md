@@ -84,6 +84,8 @@ The settings are moved to a new format the first time NodeBB starts with this ve
 
 The first start also repairs what older versions left behind. Categories that were closed to everyone but their group are closed to the fediverse group too, which 2.0.0 left out. Categories that 1.3 linked to a group that isn't theirs are unlinked from it.
 
+Groups that can create topics in their category can also crosspost topics into it now, which 2.0.0 left out as well. 3.0.0 didn't repair this. If your forum has already run 3.0.0, tick **Cross-post Topics** for those groups yourself.
+
 ## Translations
 
 English, German and Polish.
