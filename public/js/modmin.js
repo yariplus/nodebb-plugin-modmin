@@ -63,14 +63,14 @@ define('forum/modmin/category', [
       // NodeBB needs the page's address in the state for the back button.
       const { pathname, search } = window.location
       window.history.replaceState({ url: ajaxify.currentPage + search }, '', pathname + search)
-      actions.addCategory(page).catch(alerts.error)
+      page.el.find('[data-action="addCategory"]').trigger('click')
     }
-
-    $(window).on('hashchange', openFromHash)
-    openFromHash()
 
     // The template turns the page off until everything above works.
     page.el.prop('inert', false)
+
+    $(window).on('hashchange', openFromHash)
+    openFromHash()
   }
 
   // Opens the category picked in the select.
@@ -190,7 +190,9 @@ define('forum/modmin/category', [
       setTimeout(focusButton, 0, page)
     })
     // Bootstrap ignores the first try if the dialog is still opening.
-    modal.on('shown.bs.modal', () => left && close())
+    modal.on('shown.bs.modal', function () {
+      if (left) close()
+    })
   }
 
   // Shows a dialog and waits for the answer. `show` gets the callback and
@@ -470,7 +472,11 @@ define('forum/modmin/category', [
       iconSelect.init(button.find('i'))
 
       // It can't be closed yet while it's opening, so that waits until now.
-      $(document).one('shown.bs.modal', () => { if (closed) closeIconPicker() })
+      $(document).on('shown.bs.modal', function onShown (ev) {
+        if (!$(ev.target).find('.nbb-fa-icons').length) return
+        $(document).off('shown.bs.modal', onShown)
+        if (closed) closeIconPicker(page)
+      })
 
       // The next dialog to close is the icon picker, or this one if the user
       // has already left. Go back to where the keyboard was.
@@ -483,7 +489,7 @@ define('forum/modmin/category', [
 
     modal.on('hidden.bs.modal', function () {
       closed = true
-      closeIconPicker()
+      closeIconPicker(page)
     })
 
     modal.on('shown.bs.modal', function () {
@@ -504,8 +510,11 @@ define('forum/modmin/category', [
     trap.activate()
   }
 
-  function closeIconPicker () {
-    $('.nbb-fa-icons').closest('.modal').modal('hide')
+  function closeIconPicker (page) {
+    const picker = $('.nbb-fa-icons').closest('.modal')
+
+    picker.on('hidden.bs.modal', () => setTimeout(focusButton, 0, page))
+    picker.modal('hide')
   }
 
   function newCategoryData (page) {
