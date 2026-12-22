@@ -423,7 +423,7 @@ define('forum/modmin/category', [
   // Bootstrap lets the Tab key out of a dialog once another one on top of it has
   // been closed. It has no public way to turn that off again.
   function keepFocusIn (modal) {
-    const instance = window.bootstrap && window.bootstrap.Modal.getInstance(modal[0])
+    const instance = $.fn.modal.Constructor.getInstance(modal[0])
     const trap = instance && instance._focustrap
     if (!trap) return
 

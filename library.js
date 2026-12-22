@@ -1009,6 +1009,9 @@ async function managesAny (uid) {
 async function purgeCategory (socket, cid) {
   const uid = socket.uid
 
+  // Someone else may have finished deleting it since the first check.
+  await requireCategory(cid)
+
   // Disable it while it's purged, which can take a while, so nobody can add a
   // subcategory in the meantime. Then make sure none slipped in before that.
   const wasDisabled = await Categories.getCategoryField(cid, 'disabled')
