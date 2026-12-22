@@ -6,6 +6,11 @@ define('admin/plugins/modmin', ['settings', 'alerts'], function (settings, alert
     const form = $('#modmin-settings')
     const save = $('#save')
 
+    // NodeBB can call this twice for one page, if its link was clicked again
+    // while this script was still loading.
+    if (form.data('ready')) return
+    form.data('ready', true)
+
     // Saving the form before it's filled in would turn every setting off, so
     // nothing can be changed or saved until the settings are loaded. The fields
     // are inert and not disabled, because NodeBB doesn't fill in disabled ones.

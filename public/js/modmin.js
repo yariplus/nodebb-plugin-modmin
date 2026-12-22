@@ -21,6 +21,10 @@ define('forum/modmin/category', [
     // NodeBB can call this twice for one page, if a link was clicked again while
     // this script was still loading.
     if (page.el.data('ready')) return
+
+    // It can also call this for the page before, with the data of the next one.
+    if ((parseInt(page.el.attr('data-cid'), 10) || 0) !== page.cid) return
+
     page.el.data('ready', true)
 
     // The page stays on the screen, and can be clicked, while the next one loads.
@@ -439,8 +443,17 @@ define('forum/modmin/category', [
       submit()
     })
 
+    // Whether Esc was pressed in the field itself. In the browser's colour popup
+    // only letting go of the key gets here, and would close the dialog as well.
+    let pressedEsc = false
+
     modal.find('#category-color, #category-bgColor').on('input change', function () {
       picked[this.id === 'category-color' ? 'color' : 'bgColor'] = true
+    }).on('keydown', function (ev) {
+      pressedEsc = ev.key === 'Escape'
+    }).on('keyup', function (ev) {
+      if (ev.key === 'Escape' && !pressedEsc) ev.stopPropagation()
+      pressedEsc = false
     })
 
     // Whether Esc and Enter are meant for the list of users under the owner.
@@ -520,6 +533,7 @@ define('forum/modmin/category', [
   function newCategoryData (page) {
     return {
       isNew: true,
+      isSubcategory: page.cid > 0,
       closesWithGroup: page.data.closesWithGroup,
       isGroupAssigner: page.data.isGroupAssigner,
       showOwner: page.data.showOwner,

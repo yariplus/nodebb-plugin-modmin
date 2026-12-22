@@ -11,6 +11,7 @@ const Categories = require.main.require('./src/categories')
 const Topics = require.main.require('./src/topics')
 const Database = require.main.require('./src/database')
 const Groups = require.main.require('./src/groups')
+const Messaging = require.main.require('./src/messaging')
 const Events = require.main.require('./src/events')
 const Notifications = require.main.require('./src/notifications')
 const SocketPlugins = require.main.require('./src/socket.io/plugins')
@@ -75,9 +76,10 @@ const staffGroups = [...new Set([
 // Category fields a manager is allowed to set.
 const categoryFields = ['name', 'description', 'color', 'bgColor', 'icon']
 
-// Category names and descriptions are shown on pages everyone loads, so keep them short.
+// These are shown on pages everyone loads, so keep them short.
 const maxNameLength = 255
 const maxDescriptionLength = 1000
+const maxIconLength = 100
 
 // How many categories a user can create in a day, unless the settings say otherwise.
 const defaultDailyLimit = 10
@@ -245,8 +247,8 @@ async function render (req, res, next) {
     canDelete,
     canManageGroups,
     showOwner: isGroupAssigner || !settings.isOn('force-owner'),
-    // Whether a new category made here with a group is closed to everyone else.
-    closesWithGroup: cid > 0 || settings.isOn('rescind-defaults'),
+    // Whether a new top-level category with a group is closed to everyone else.
+    closesWithGroup: settings.isOn('rescind-defaults'),
     lockedGroups: isAdmin ? [] : staffGroups,
     deletePurges: settings.isOn('delete-or-disable'),
   }
@@ -589,7 +591,7 @@ async function pickCategoryFields (data, current) {
     if (fields.hasOwnProperty(field) && !colorPattern.test(fields[field])) throw new Error('[[modmin:error_color]]')
   })
 
-  if (fields.icon && !iconPattern.test(fields.icon)) throw new Error('[[modmin:error_icon]]')
+  if (fields.icon && (fields.icon.length > maxIconLength || !iconPattern.test(fields.icon))) throw new Error('[[modmin:error_icon]]')
 
   return fields
 }
@@ -602,7 +604,11 @@ async function pickCategoryFields (data, current) {
 function looksLikeTranslation (name) {
   if (name.includes('[[') || name.includes(']]')) return true
 
-  return /^[^\s:,]+:\S+$/.test(name.split(',')[0].trim())
+  // NodeBB splits a key the same way, and ignores a second colon and what
+  // follows it. Keys never have spaces in them.
+  const [namespace, key] = name.split(',')[0].trim().split(':')
+
+  return [namespace, key].every(part => !!part && !/\s/.test(part))
 }
 
 // Whether a new name passes the same checks as a name typed on the modmin page.
@@ -639,15 +645,18 @@ async function giveManagement (cid, uids, settings) {
 // inside inOrder, so nobody else can take the name in the meantime.
 async function createGroup ({ cid, name, ownerUid, userTitleEnabled }) {
   await checkNewGroupName(name, cid)
-  if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
+  await checkNoSuchGroup(name)
 
   // NodeBB reserves the handle of an existing category.
   if (await Meta.slugTaken(name)) throw new Error(cid ? '[[modmin:group_name_reserved]]' : '[[modmin:group_exists]]')
 
+  // If a group with this name existed earlier, NodeBB versions before 4.17 don't
+  // forget its privileges, or that the owner wasn't a member.
+  const groups = await Database.getSortedSetRange('groups:createtime', 0, -1)
+  Cache.del(groups.filter(Groups.isPrivilegeGroup).map(group => `group:${group}:members`))
+
   await Groups.create({ name, ownerUid, userTitleEnabled: userTitleEnabled ? 1 : 0 })
 
-  // Before 4.17 NodeBB doesn't forget that the owner wasn't a member, if a
-  // group with this name existed earlier.
   Groups.clearCache(ownerUid, [name])
 }
 
@@ -672,13 +681,27 @@ async function checkNewGroupName (name, cid) {
   if (links.some(([linkedCid, group]) => group === name && linkedCid !== String(cid))) throw new Error('[[modmin:group_exists]]')
 }
 
+// Throws if there is a group with this name, or if there was one and the forum
+// would treat a new group with its name as the old one.
+async function checkNoSuchGroup (name) {
+  if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
+
+  // NodeBB leaves deleted groups in these settings, and before 4.17 also in the
+  // public chat rooms they had access to.
+  const settings = ['groupsExemptFromPostQueue', 'groupsExemptFromNewUserRestrictions', 'groupsExemptFromMaintenanceMode']
+  const roomIds = await Database.getSortedSetRange('chat:rooms:public', 0, -1)
+  const rooms = await Messaging.getRoomsData(roomIds, ['groups'])
+
+  const lists = [...settings.map(setting => Meta.config[setting]), ...rooms.map(room => room && room.groups)]
+  if (lists.some(groups => groups && groups.includes(name))) throw new Error('[[modmin:error_group_name_left]]')
+}
+
 // Throws if the category's group can't be renamed to `name`.
 async function checkGroupRename (group, name, cid) {
   if (group === name) return
 
   await checkNewGroupName(name, cid)
-
-  if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
+  await checkNoSuchGroup(name)
 
   // Changing only the case keeps the same slug, so allow that.
   if (slugify(name) !== slugify(group) && await Meta.slugTaken(name)) throw new Error('[[modmin:group_exists]]')
@@ -735,7 +758,10 @@ async function createCategory ({ fields, group, uid, settings, prepare }) {
     }
 
     const category = await Categories.create(fields)
-    undo.push(() => Categories.purge(category.cid, uid))
+    undo.push(async () => {
+      await Categories.update({ [category.cid]: { disabled: 1 } })
+      await purgeDisabled(category.cid, uid)
+    })
 
     await prepare(category.cid)
 
@@ -902,15 +928,13 @@ async function addGroup (socket, { cid }) {
 
     // No group yet. Only make one if the name is free. Never take over an
     // unrelated group with the same name.
-    const [{ name, parentCid }, settings] = await Promise.all([
-      Categories.getCategoryFields(cid, ['name', 'parentCid']),
-      getSettings(),
-    ])
+    const name = await Categories.getCategoryField(cid, 'name')
 
     await createGroup({ cid, name, ownerUid: uid })
 
     try {
-      await assignGroup({ cid, name, rescindDefaults: parentCid > 0 || settings.isOn('rescind-defaults') })
+      // Leave everyone else's access as it is. People may be using the category.
+      await assignGroup({ cid, name })
     } catch (err) {
       await Groups.destroy([name])
       throw err
@@ -920,24 +944,53 @@ async function addGroup (socket, { cid }) {
   })
 }
 
-// Removes topics that were only crossposted into this category, so purging it
-// doesn't purge them from their real category.
-async function removeCrossposts (cid) {
-  const tids = await Database.getSortedSetRange([`cid:${cid}:tids`, `cid:${cid}:tids:pinned`], 0, -1)
-  const topics = await Topics.getTopicsFields(tids, ['tid', 'cid'])
-  const foreign = topics.filter(topic => topic && topic.tid && String(topic.cid) !== String(cid)).map(topic => topic.tid)
-  if (!foreign.length) return
+// Purges a category that has just been disabled. Core purges every topic it
+// finds in a category, even if it was only crossposted there, so take them all
+// out first. One that was sent just before the category was disabled can still
+// arrive, so go on until a second has passed without any.
+async function purgeDisabled (cid, uid) {
+  await purgeTopics(cid, uid)
+  do {
+    await new Promise(resolve => setTimeout(resolve, 1000))
+  } while (await purgeTopics(cid, uid))
 
-  const ids = (await Database.getSortedSetsMembers(foreign.map(tid => `tid:${tid}:crossposts`))).flat()
-  const crossposts = (await Database.getObjects(ids.map(id => `crosspost:${id}`)))
-    .filter(crosspost => crosspost && String(crosspost.cid) === String(cid))
+  await Categories.purge(cid, uid)
+}
 
-  for (const crosspost of crossposts) {
-    await Topics.crossposts.remove(crosspost.tid, crosspost.cid, crosspost.uid)
+// Purges the topics of a category. The ones that were only crossposted into it
+// stay in their own category. Returns whether there were any topics.
+async function purgeTopics (cid, uid) {
+  const keys = [`cid:${cid}:tids`, `cid:${cid}:tids:pinned`]
+  let found = false
+
+  while (true) {
+    const tids = await Database.getSortedSetRange(keys, 0, 99)
+    if (!tids.length) return found
+    found = true
+
+    const topics = (await Topics.getTopicsFields([...new Set(tids)], ['tid', 'cid'])).filter(topic => topic && topic.tid)
+    const isOwn = topic => String(topic.cid) === String(cid)
+
+    await removeCrossposts(cid, topics.filter(topic => !isOwn(topic)).map(topic => topic.tid))
+    await Topics.purgePostsAndTopic(topics.filter(isOwn).map(topic => topic.tid), uid)
+    await Database.sortedSetRemove(keys, tids)
   }
+}
 
-  // Catch any crossposts the records missed, too.
-  await Database.sortedSetRemove([`cid:${cid}:tids`, `cid:${cid}:tids:pinned`], foreign)
+async function removeCrossposts (cid, tids) {
+  const ids = (await Database.getSortedSetsMembers(tids.map(tid => `tid:${tid}:crossposts`))).flat()
+  const crossposts = await Database.getObjects(ids.map(id => `crosspost:${id}`))
+
+  for (const [i, crosspost] of crossposts.entries()) {
+    if (!crosspost || String(crosspost.cid) !== String(cid)) continue
+
+    try {
+      await Topics.crossposts.remove(crosspost.tid, crosspost.cid, crosspost.uid)
+    } catch (err) {
+      // It's fine if someone else just removed it.
+      if (await Database.exists(`crosspost:${ids[i]}`)) throw err
+    }
+  }
 }
 
 // Categories being purged right now.
@@ -1021,9 +1074,8 @@ async function purgeCategory (socket, cid) {
 
     const name = await Categories.getCategoryField(cid, 'name')
 
-    await removeCrossposts(cid)
     await Events.log({ type: 'category-purge', uid, ip: socket.ip, cid, name })
-    await Categories.purge(cid, uid)
+    await purgeDisabled(cid, uid)
   } catch (err) {
     // Managers can't enable a category, so don't leave it hidden.
     if (!wasDisabled && await Categories.exists(cid)) await Categories.update({ [cid]: { disabled: 0 } })

@@ -117,15 +117,36 @@ test('nothing is left behind when creating a category fails halfway', async () =
   assert.ok(!forum.groups.has('Pets'))
 })
 
-test('Become Group Owner only closes a category if the settings say so', async () => {
-  for (const [setting, closed] of [['off', []], ['on', [5]]]) {
-    const forum = await createForum({ name: 'Cats', settings: { 'rescind-defaults': setting } })
+test('Become Group Owner does not close a category that people already use', async () => {
+  for (const parentCid of [0, 4]) {
+    const forum = await createForum({ name: 'Cats', settings: { 'rescind-defaults': 'on' } })
+    forum.objects['category:5'].parentCid = parentCid
 
     await forum.destroyGroup('Cats')
     await forum.call('addGroup', { cid: 5 })
 
-    assert.deepStrictEqual(forum.closed, closed)
+    assert.ok(forum.groups.has('Cats'))
+    assert.deepStrictEqual(forum.closed, [])
   }
+})
+
+test('a new group does not get what a deleted group with its name had', async () => {
+  const forum = await createForum({
+    name: 'Cats',
+    config: { groupsExemptFromPostQueue: ['Staff'] },
+    more: { 'chat:room:1': { groups: ['Team'] }, 'chat:room:2': { groups: [] } },
+    sets: { 'chat:rooms:public': [1, 2], 'groups:createtime': ['Cats', 'cid:5:privileges:groups:read'] },
+  })
+  const create = name => forum.call('addCategory', { cid: 0, group: true, data: { name } })
+
+  for (const name of ['Staff', 'Team']) {
+    await assert.rejects(create(name), /error_group_name_left/)
+    await assert.rejects(forum.call('editCategory', { cid: 5, data: { name } }), /error_group_name_left/)
+  }
+
+  await create('Pets')
+  assert.ok(forum.forgotten.includes('group:cid:5:privileges:groups:read:members'))
+  assert.ok(!forum.forgotten.includes('group:Cats:members'))
 })
 
 test('links left by 1.3 that lead to the wrong group are removed', async () => {

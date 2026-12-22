@@ -33,6 +33,52 @@ test('a category is purged once when delete is pressed twice', async () => {
   assert.deepStrictEqual(results.map(result => result.status).sort(), ['fulfilled', 'rejected'])
 })
 
+test('topics crossposted into a category survive when it is purged', async () => {
+  const forum = await createForum({
+    name: 'Cats',
+    settings: { 'delete-or-disable': 'on' },
+    more: {
+      'topic:1': { tid: 1, cid: 5 },
+      'topic:2': { tid: 2, cid: 5 },
+      'topic:3': { tid: 3, cid: 6 },
+      'topic:4': { tid: 4, cid: 6 },
+      'topic:5': { tid: 5, cid: 6 },
+      'crosspost:a': { tid: 3, cid: '5', uid: 1 },
+      'crosspost:b': { tid: 3, cid: '7', uid: 1 },
+    },
+    // Topic 4 has no record of its crosspost.
+    sets: { 'cid:5:tids': [1, 3], 'cid:5:tids:pinned': [2, 4], 'tid:3:crossposts': ['a', 'b'] },
+  })
+
+  const deleting = forum.call('deleteCategory', { cid: 5, purge: true })
+
+  // One that was allowed before the category was disabled arrives late.
+  await new Promise(resolve => setTimeout(resolve, 200))
+  forum.objects['crosspost:c'] = { tid: 5, cid: '5', uid: 2 }
+  forum.sets['tid:5:crossposts'] = ['c']
+  forum.sets['cid:5:tids'] = [5]
+  await deleting
+
+  assert.deepStrictEqual(forum.purged, [5])
+  assert.deepStrictEqual(Object.keys(forum.objects).filter(key => /^(topic|crosspost):/.test(key)), ['topic:3', 'topic:4', 'topic:5', 'crosspost:b'])
+})
+
+test('topics crossposted into a new category survive when making it fails', async () => {
+  const forum = await createForum({
+    name: 'Cats',
+    more: { 'topic:1': { tid: 1, cid: 5 }, 'crosspost:a': { tid: 1, cid: '6', uid: 2 } },
+    sets: { 'cid:6:tids': [1], 'tid:1:crossposts': ['a'] },
+    // Someone disables the parent before the new category is finished.
+    created: objects => { objects['category:5'].disabled = 1 },
+  })
+
+  await assert.rejects(forum.call('addSubcategory', { cid: 5, data: { name: 'Kittens' } }), /error_parent_disabled/)
+
+  assert.deepStrictEqual(forum.purged, [6])
+  assert.ok(forum.objects['topic:1'])
+  assert.ok(!forum.objects['crosspost:a'])
+})
+
 test('a category is not purged when the page said it would be disabled', async () => {
   const forum = await createForum({ name: 'Cats', settings: { 'delete-or-disable': 'on' } })
 

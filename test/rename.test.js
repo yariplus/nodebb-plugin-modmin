@@ -32,6 +32,23 @@ test('a group renamed to a key without brackets does not rename its category', a
   assert.strictEqual(name, oldName)
 })
 
+test('names NodeBB would translate are refused, and similar ones are not', async () => {
+  const forum = await createForum({ name: 'Cats' })
+  const rename = name => forum.call('editCategory', { cid: 5, data: { name } })
+
+  for (const name of ['global:home', 'global:home, x', 'global:home: x', '[[global:home]]']) {
+    await assert.rejects(rename(name), /error_name_translation/, name)
+  }
+
+  // A category's group can't have a colon in its name.
+  delete forum.objects['modmin:cid:group'][5]
+
+  for (const name of ['My plan: do things', 'Re: hello, world', 'Open at 10:30', 'Games: Zelda: Tears', ':)']) {
+    await rename(name)
+    assert.strictEqual(forum.objects['category:5'].name, name)
+  }
+})
+
 test('a group renamed to a name that is too long does not rename its category', async () => {
   const { name } = await renameGroup('a'.repeat(256))
 

@@ -27,7 +27,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1))
 // A small forum in memory: a category (cid 5) and its group, with NodeBB's
 // habit of firing action hooks without waiting for them. Its socket methods
 // are called as an administrator.
-async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false }) {
+async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false, sets = {}, created = () => {}, config = {} }) {
   const objects = {
     'category:5': { cid: 5, name, description: 'About', icon, disabled: 0 },
     'modmin:cid:group': { 5: group },
@@ -79,7 +79,13 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       },
       deleteObjectField: async (key, field) => { delete objects[key][field] },
       deleteObjectFields: async (key, fields) => { fields.forEach(field => delete objects[key][field]) },
-      getSortedSetRange: async () => [],
+      getObjects: async keys => keys.map(key => objects[key] || null),
+      exists: async key => !!objects[key],
+      getSortedSetRange: async (keys, start, stop) => [].concat(keys).flatMap(key => sets[key] || []).slice(start, stop + 1 || undefined),
+      getSortedSetsMembers: async keys => keys.map(key => sets[key] || []),
+      sortedSetRemove: async (keys, values) => {
+        for (const key of keys) if (sets[key]) sets[key] = sets[key].filter(value => !values.includes(value))
+      },
       // The members of a privilege's own group.
       isMemberOfSortedSets: async (keys, value) => keys.map(key => (members[key.slice('group:'.length, -':members'.length)] || []).includes(value)),
       incrObjectField: async (key, field) => {
@@ -95,11 +101,14 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       exists: async cids => Array.isArray(cids) ? cids.map(cid => !!objects[`category:${cid}`]) : !!objects[`category:${cids}`],
       getCategoryField: async (cid, field) => objects[`category:${cid}`][field],
       getCategoryFields: async cid => ({ parentCid: 0, ...objects[`category:${cid}`] }),
+      getCategoriesFields: async cids => cids.map(cid => ({ ...objects[`category:${cid}`] })),
       getChildrenCids: async () => [],
+      getParentCids: async () => [],
       create: async fields => {
         await pause()
         const cid = Math.max(...Object.keys(objects).map(key => parseInt(key.replace('category:', ''), 10) || 0)) + 1
         objects[`category:${cid}`] = { ...fields, cid }
+        created(objects)
         return { ...fields, cid }
       },
       getAllCidsFromSet: async () => ['5'],
@@ -112,12 +121,29 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       },
       purge: async cid => {
         await pause()
+        // NodeBB doesn't look at which category these topics belong to.
+        for (const tid of [...(sets[`cid:${cid}:tids`] || []), ...(sets[`cid:${cid}:tids:pinned`] || [])]) delete objects[`topic:${tid}`]
         delete objects[`category:${cid}`]
         purged.push(cid)
         library.categoryDelete({ cid })
       },
     },
-    './src/topics': { getTopicsFields: async () => [] },
+    './src/topics': {
+      getTopicsFields: async tids => tids.map(tid => objects[`topic:${tid}`] || null),
+      purgePostsAndTopic: async tids => {
+        await pause()
+        tids.forEach(tid => delete objects[`topic:${tid}`])
+      },
+      crossposts: {
+        remove: async (tid, cid) => {
+          const id = sets[`tid:${tid}:crossposts`].find(id => String(objects[`crosspost:${id}`].cid) === String(cid))
+          delete objects[`crosspost:${id}`]
+          for (const [key, value] of [[`tid:${tid}:crossposts`, id], [`cid:${cid}:tids`, tid]]) {
+            sets[key] = (sets[key] || []).filter(other => other !== value)
+          }
+        },
+      },
+    },
     './src/groups': {
       systemGroups: ['administrators'],
       ephemeralGroups: ['guests', 'spiders', 'fediverse'],
@@ -148,12 +174,14 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       ownership: { grant: async () => {} },
     },
     './src/meta': {
+      config,
       settings: { get: async () => ({ ...settings }) },
       slugTaken: async name => !slugify(name) || [...groups].some(group => slugify(group) === slugify(name)),
     },
     './src/slugify': slugify,
     './src/utils': { isNumber: value => !isNaN(parseFloat(value)) && isFinite(value) },
-    './src/cache': { del: key => { forgotten.push(key) } },
+    './src/messaging': { getRoomsData: async ids => ids.map(id => objects[`chat:room:${id}`]) },
+    './src/cache': { del: keys => { forgotten.push(...[].concat(keys)) } },
     './src/socket.io/plugins': sockets,
     winston: { warn () {}, info () {}, error () {} },
   }
@@ -166,6 +194,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
   return {
     library,
     objects,
+    sets,
     groups,
     purged,
     closed,
