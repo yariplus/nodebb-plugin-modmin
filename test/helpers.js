@@ -27,7 +27,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1))
 // A small forum in memory: a category (cid 5) and its group, with NodeBB's
 // habit of firing action hooks without waiting for them. Its socket methods
 // are called as an administrator.
-async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false, sets = {} }) {
+async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false, sets = {}, created = () => {} }) {
   const objects = {
     'category:5': { cid: 5, name, description: 'About', icon, disabled: 0 },
     'modmin:cid:group': { 5: group },
@@ -101,11 +101,14 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       exists: async cids => Array.isArray(cids) ? cids.map(cid => !!objects[`category:${cid}`]) : !!objects[`category:${cids}`],
       getCategoryField: async (cid, field) => objects[`category:${cid}`][field],
       getCategoryFields: async cid => ({ parentCid: 0, ...objects[`category:${cid}`] }),
+      getCategoriesFields: async cids => cids.map(cid => ({ ...objects[`category:${cid}`] })),
       getChildrenCids: async () => [],
+      getParentCids: async () => [],
       create: async fields => {
         await pause()
         const cid = Math.max(...Object.keys(objects).map(key => parseInt(key.replace('category:', ''), 10) || 0)) + 1
         objects[`category:${cid}`] = { ...fields, cid }
+        created(objects)
         return { ...fields, cid }
       },
       getAllCidsFromSet: async () => ['5'],

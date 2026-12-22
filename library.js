@@ -740,7 +740,10 @@ async function createCategory ({ fields, group, uid, settings, prepare }) {
     }
 
     const category = await Categories.create(fields)
-    undo.push(() => Categories.purge(category.cid, uid))
+    undo.push(async () => {
+      await Categories.update({ [category.cid]: { disabled: 1 } })
+      await purgeDisabled(category.cid, uid)
+    })
 
     await prepare(category.cid)
 
@@ -925,6 +928,19 @@ async function addGroup (socket, { cid }) {
   })
 }
 
+// Purges a category that has just been disabled. Core purges every topic it
+// finds in a category, even if it was only crossposted there, so take them all
+// out first. One that was sent just before the category was disabled can still
+// arrive, so go on until a second has passed without any.
+async function purgeDisabled (cid, uid) {
+  await purgeTopics(cid, uid)
+  do {
+    await new Promise(resolve => setTimeout(resolve, 1000))
+  } while (await purgeTopics(cid, uid))
+
+  await Categories.purge(cid, uid)
+}
+
 // Purges the topics of a category. The ones that were only crossposted into it
 // stay in their own category. Returns whether there were any topics.
 async function purgeTopics (cid, uid) {
@@ -1043,17 +1059,7 @@ async function purgeCategory (socket, cid) {
     const name = await Categories.getCategoryField(cid, 'name')
 
     await Events.log({ type: 'category-purge', uid, ip: socket.ip, cid, name })
-
-    // Core purges every topic it finds in a category, even if it was only
-    // crossposted there, so take them all out first. One that was sent just
-    // before the category was disabled can still arrive, so go on until a
-    // second has passed without any.
-    await purgeTopics(cid, uid)
-    do {
-      await new Promise(resolve => setTimeout(resolve, 1000))
-    } while (await purgeTopics(cid, uid))
-
-    await Categories.purge(cid, uid)
+    await purgeDisabled(cid, uid)
   } catch (err) {
     // Managers can't enable a category, so don't leave it hidden.
     if (!wasDisabled && await Categories.exists(cid)) await Categories.update({ [cid]: { disabled: 0 } })
