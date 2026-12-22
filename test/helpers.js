@@ -5,6 +5,8 @@ const path = require('node:path')
 const root = path.join(__dirname, '..')
 
 function loadLibrary (fakes) {
+  fakes = { nconf: { get: () => undefined }, ...fakes }
+
   // Any module the test doesn't fake is an object of no-op functions.
   const noop = new Proxy({}, { get: () => async () => {} })
   const original = require.main.require
@@ -25,7 +27,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1))
 // A small forum in memory: a category (cid 5) and its group, with NodeBB's
 // habit of firing action hooks without waiting for them. Its socket methods
 // are called as an administrator.
-async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true }) {
+async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false }) {
   const objects = {
     'category:5': { cid: 5, name, description: 'About', icon, disabled: 0 },
     'modmin:cid:group': { 5: group },
@@ -46,6 +48,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
   const sockets = {}
 
   const fakes = {
+    nconf: { get: key => key === 'isCluster' ? cluster : '' },
     './src/user': {
       isAdministrator: async () => true,
       isAdminOrGlobalMod: async () => true,
@@ -68,10 +71,21 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
       getObject: async key => ({ ...objects[key] }),
       getObjectField: async (key, field) => (objects[key] || {})[field],
       getObjectFields: async key => ({ ...objects[key] }),
-      setObjectField: async (key, field, value) => { objects[key][field] = value },
+      setObjectField: async (key, field, value) => {
+        objects[key] = objects[key] || {}
+        objects[key][field] = value
+      },
       deleteObjectField: async (key, field) => { delete objects[key][field] },
       deleteObjectFields: async (key, fields) => { fields.forEach(field => delete objects[key][field]) },
       getSortedSetRange: async () => [],
+      incrObjectField: async (key, field) => {
+        objects[key] = objects[key] || {}
+        objects[key][field] = (objects[key][field] || 0) + 1
+        return objects[key][field]
+      },
+      pttl: async () => 1000,
+      pexpire: async () => {},
+      delete: async key => { delete objects[key] },
     },
     './src/categories': {
       exists: async cids => Array.isArray(cids) ? cids.map(cid => !!objects[`category:${cid}`]) : !!objects[`category:${cids}`],
@@ -143,6 +157,7 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
   library = loadLibrary(fakes)
 
   await library.load({ router: {} })
+  await new Promise(resolve => setTimeout(resolve, 20))
 
   return {
     library,

@@ -405,7 +405,10 @@ define('forum/modmin/category', [
 
       // The next dialog to close is the icon picker, or this one if the user
       // has already left. Go back to where the keyboard was.
-      $(document).one('hidden.bs.modal', () => button.trigger('focus'))
+      $(document).one('hidden.bs.modal', function () {
+        keepFocusIn(modal)
+        button.trigger('focus')
+      })
     })
 
     modal.on('hidden.bs.modal', closeIconPicker)
@@ -415,6 +418,17 @@ define('forum/modmin/category', [
 
       if (modal.find('#category-owner').length) autocomplete.user(modal.find('#category-owner'))
     })
+  }
+
+  // Bootstrap lets the Tab key out of a dialog once another one on top of it has
+  // been closed. It has no public way to turn that off again.
+  function keepFocusIn (modal) {
+    const instance = window.bootstrap && window.bootstrap.Modal.getInstance(modal[0])
+    const trap = instance && instance._focustrap
+    if (!trap) return
+
+    trap.deactivate()
+    trap.activate()
   }
 
   function closeIconPicker () {

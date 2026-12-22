@@ -158,3 +158,22 @@ test('categories closed by 2.0.0 are closed to other forums too', async () => {
   assert.deepStrictEqual((await twoCategories({ upgraded: false, members })).closed, [5])
   assert.deepStrictEqual((await twoCategories({ upgraded: true, members })).closed, [])
 })
+
+test('another NodeBB process waits its turn, and deletes a category only once', async () => {
+  const forum = await createForum({ name: 'Cats', cluster: true, settings: { 'delete-or-disable': 'on' } })
+  forum.objects['modmin:lock:groups'] = { taken: 1 }
+
+  const rename = forum.call('editCategory', { cid: 5, data: { name: 'Dogs' } })
+  await forum.settle()
+  assert.strictEqual(forum.objects['category:5'].name, 'Cats')
+
+  delete forum.objects['modmin:lock:groups']
+  await rename
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.strictEqual(forum.objects['modmin:cid:group'][5], 'Dogs')
+  assert.strictEqual(forum.objects['modmin:lock:groups'], undefined)
+
+  forum.objects['modmin:lock:purge:5'] = { taken: 1 }
+  await assert.rejects(forum.call('deleteCategory', { cid: 5 }), /error_already_deleting/)
+  assert.deepStrictEqual(forum.purged, [])
+})
