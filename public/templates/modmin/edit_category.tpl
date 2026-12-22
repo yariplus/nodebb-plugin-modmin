@@ -2,11 +2,11 @@
 	<div class="row">
 		<div class="col-sm-6 col-12 mb-3">
 			<label class="form-label" for="category-name">{{tx("modmin:category_name")}}</label>
-			<input id="category-name" type="text" class="form-control" value="{name}">
+			<input id="category-name" type="text" class="form-control">
 		</div>
 		<div class="col-sm-6 col-12 mb-3">
 			<label class="form-label" for="category-description">{{tx("modmin:category_description")}}</label>
-			<input id="category-description" type="text" class="form-control" value="{description}">
+			<textarea id="category-description" class="form-control" rows="2"></textarea>
 		</div>
 		<div class="col-sm-4 col-12 mb-3">
 			<label class="form-label" for="category-bgColor">{{tx("modmin:category_bg_color")}}</label>

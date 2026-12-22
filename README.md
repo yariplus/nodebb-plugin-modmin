@@ -29,14 +29,14 @@ Assign Groups can only be given by an administrator.
 
 ## What a manager can change
 
-A manager can always give and take the **Manage Category** privilege for users in their category. They cannot take away their own Manage Category privilege.
+A manager can always give and take the **Manage Category** privilege for users in their category. They cannot take away their own Manage Category privilege, or that of the only group that gives it to them.
 
 Everything else is off until an administrator turns it on in **Plugins → Modmin**:
 
 - Each other user privilege, one by one, including **Moderate**.
 - Group privileges as a whole, and then each group privilege one by one.
 
-Even then, only administrators can change the privileges of the administrators, global-moderators and banned-users groups, so a manager can't hide a category from the forum's staff or let banned users post in it. Managers also can't give privileges to banned users.
+Even then, only administrators can change the privileges of the administrators, global-moderators and banned-users groups, so a manager can't hide a category from the forum's staff or let banned users post in it. Managers also can't give privileges to banned users, and a banned manager can't manage anything until the ban ends.
 
 A manager can edit a category's name, description, colours and icon. They cannot move it, change its order or enable it again once it is disabled. They cannot create subcategories in a disabled category.
 
@@ -52,7 +52,7 @@ Copying privileges to subcategories, or from another category the manager also m
 
 A category can be created together with a group of the same name. The group gets the normal member privileges in the category. For subcategories, and for top-level categories when the matching setting is on, every privilege is taken away from registered-users, guests, spiders and fediverse.
 
-Renaming the category renames its group, and the other way round. A manager can only rename a category that has a group to a name the group can take. If an administrator renames it in the admin panel to a name that is already used or isn't a valid group name, the category is renamed and the group keeps its old name.
+Renaming the category renames its group, and the other way round. The group's badge follows the category's name until someone changes the badge. A manager can only rename a category that has a group to a name the group can take. If an administrator renames it in the admin panel to a name that is already used or isn't a valid group name, the category is renamed and the group keeps its old name.
 
 NodeBB 4 does not allow a group to share a name with a category that already exists. The group therefore has to be created with the category. **Become Group Owner** makes you an owner of a category's existing group, but it cannot create a group for a category that has none unless an administrator first changes the category's handle.
 
@@ -75,7 +75,7 @@ Under **Plugins → Modmin**:
 - **User and group privileges managers can change**: see above.
 - **Make creators and owners moderators of their new categories**: see above.
 - **Most categories a user can create in a day**: see above. Leave it empty for 10, or set it to 0 for no limit.
-- **Delete categories instead of disabling them**: with this off, Delete Category only disables the category and its subcategories, and removes it from the manager's list. The manager needs Delete Category in every one of those subcategories. With it on, a category can only be deleted once it has no subcategories. Topics that were only crossposted into it are taken out of it first, so they stay in their own categories.
+- **Delete categories instead of disabling them**: with this off, Delete Category only disables the category and its subcategories, and removes them from the manager's list. The manager needs Delete Category in every one of those subcategories. With it on, a category can only be deleted once it has no subcategories. Topics that were only crossposted into it are taken out of it first, so they stay in their own categories.
 - **Creating top-level categories**: for users with the global Manage Category privilege, new categories can start disabled until an administrator approves them, always get a group, and so on. Administrators and users with the global Assign Groups privilege are not bound by most of these; the page says which.
 
 ## Upgrading from 2.0.0 or earlier
