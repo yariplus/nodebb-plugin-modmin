@@ -37,6 +37,7 @@
   "assign_group": "Assign a group",
   "assign_group_help": "Makes a group with the same name as the category and gives its members access.",
   "assign_group_help_closed": "Makes a group with the same name as the category, gives its members access and closes the category to everyone else.",
+  "assign_group_help_subcategory": "Makes a group with the same name as the category, gives its members access and closes the category to registered users and guests. Groups and users who were given access to the parent category have it here too.",
   "show_badge": "Show the group's badge on its members",
   "assign_owner": "Owner",
   "assign_owner_help": "This user will manage the category and own its group. Leave it blank to make it yours.",

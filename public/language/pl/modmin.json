@@ -37,6 +37,7 @@
   "assign_group": "Przypisz grupę",
   "assign_group_help": "Tworzy grupę o nazwie kategorii i daje jej członkom dostęp.",
   "assign_group_help_closed": "Tworzy grupę o nazwie kategorii, daje jej członkom dostęp i zamyka kategorię dla wszystkich innych.",
+  "assign_group_help_subcategory": "Tworzy grupę o nazwie kategorii, daje jej członkom dostęp i zamyka kategorię dla zarejestrowanych użytkowników i gości. Grupy i użytkownicy, którzy otrzymali dostęp do kategorii nadrzędnej, mają go również tutaj.",
   "show_badge": "Pokazuj odznakę grupy u jej członków",
   "assign_owner": "Właściciel",
   "assign_owner_help": "Ten użytkownik będzie zarządzał kategorią i był właścicielem jej grupy. Zostaw puste, aby być nim samemu.",

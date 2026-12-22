@@ -247,8 +247,8 @@ async function render (req, res, next) {
     canDelete,
     canManageGroups,
     showOwner: isGroupAssigner || !settings.isOn('force-owner'),
-    // Whether a new category made here with a group is closed to everyone else.
-    closesWithGroup: cid > 0 || settings.isOn('rescind-defaults'),
+    // Whether a new top-level category with a group is closed to everyone else.
+    closesWithGroup: settings.isOn('rescind-defaults'),
     lockedGroups: isAdmin ? [] : staffGroups,
     deletePurges: settings.isOn('delete-or-disable'),
   }

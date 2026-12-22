@@ -37,6 +37,7 @@
   "assign_group": "Gruppe zuweisen",
   "assign_group_help": "Erstellt eine Gruppe mit dem Namen der Kategorie und gibt ihren Mitgliedern Zugang.",
   "assign_group_help_closed": "Erstellt eine Gruppe mit dem Namen der Kategorie, gibt ihren Mitgliedern Zugang und schließt die Kategorie für alle anderen.",
+  "assign_group_help_subcategory": "Erstellt eine Gruppe mit dem Namen der Kategorie, gibt ihren Mitgliedern Zugang und schließt die Kategorie für registrierte Nutzer und Gäste. Gruppen und Nutzer, die Zugang zur übergeordneten Kategorie bekommen haben, haben ihn auch hier.",
   "show_badge": "Abzeichen der Gruppe bei ihren Mitgliedern anzeigen",
   "assign_owner": "Besitzer",
   "assign_owner_help": "Dieser Nutzer verwaltet die Kategorie und besitzt ihre Gruppe. Leer lassen, um es selbst zu sein.",

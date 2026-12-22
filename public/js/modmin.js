@@ -533,6 +533,7 @@ define('forum/modmin/category', [
   function newCategoryData (page) {
     return {
       isNew: true,
+      isSubcategory: page.cid > 0,
       closesWithGroup: page.data.closesWithGroup,
       isGroupAssigner: page.data.isGroupAssigner,
       showOwner: page.data.showOwner,

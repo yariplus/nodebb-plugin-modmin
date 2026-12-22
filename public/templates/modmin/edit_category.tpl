@@ -29,7 +29,13 @@
 				<input id="category-group" class="form-check-input" type="checkbox" checked>
 				<label class="form-check-label" for="category-group">{{tx("modmin:assign_group")}}</label>
 			</div>
-			<p class="form-text mb-2">{{{ if closesWithGroup }}}{{tx("modmin:assign_group_help_closed")}}{{{ else }}}{{tx("modmin:assign_group_help")}}{{{ end }}}</p>
+			<p class="form-text mb-2">
+				{{{ if isSubcategory }}}
+				{{tx("modmin:assign_group_help_subcategory")}}
+				{{{ else }}}
+				{{{ if closesWithGroup }}}{{tx("modmin:assign_group_help_closed")}}{{{ else }}}{{tx("modmin:assign_group_help")}}{{{ end }}}
+				{{{ end }}}
+			</p>
 			<div class="form-check">
 				<input id="category-badge" class="form-check-input" type="checkbox" checked>
 				<label class="form-check-label" for="category-badge">{{tx("modmin:show_badge")}}</label>
