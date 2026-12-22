@@ -4,10 +4,25 @@ define('admin/plugins/modmin', ['settings', 'alerts'], function (settings, alert
 
   Admin.init = function () {
     const form = $('#modmin-settings')
+    const save = $('#save')
 
-    settings.load('modmin', form)
+    // Saving the form before it's filled in would turn every setting off, so
+    // Save stays disabled until the settings are loaded.
+    save.prop('disabled', true)
 
-    $('#save').on('click', function () {
+    settings.load('modmin', form, function (err) {
+      if (err) return alerts.error(err)
+      save.prop('disabled', false)
+    })
+
+    // The daily limit is the form's only text input, so pressing Enter in it
+    // submits the form. That would reload the page and drop any changes.
+    form.on('submit', function (ev) {
+      ev.preventDefault()
+      save.get(0).click()
+    })
+
+    save.on('click', function () {
       settings.save('modmin', form, function (err) {
         if (err) return alerts.error(err)
         alerts.success('[[modmin:config_saved]]')
