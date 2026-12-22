@@ -52,7 +52,7 @@ Copying privileges to subcategories, or from another category the manager also m
 
 A category can be created together with a group of the same name. The group gets the normal member privileges in the category. For subcategories, and for top-level categories when the matching setting is on, every privilege is taken away from registered-users, guests, spiders and fediverse.
 
-Renaming the category renames its group, and the other way round. The group's badge follows the category's name until someone changes the badge. A manager can only rename a category that has a group to a name the group can take. If an administrator renames it in the admin panel to a name that is already used or isn't a valid group name, the category is renamed and the group keeps its old name.
+Renaming the category renames its group, and the other way round. The group's badge follows the category's name until someone changes the badge. A manager can only rename a category that has a group to a name the group can take: not one that's in use, contains a slash or colon, or is only a number or only symbols. If an administrator renames it in the admin panel to a name that is already used or isn't a valid group name, the category is renamed and the group keeps its old name.
 
 NodeBB 4 does not allow a group to share a name with a category that already exists. The group therefore has to be created with the category. **Become Group Owner** makes you an owner of a category's existing group, but it cannot create a group for a category that has none unless an administrator first changes the category's handle.
 
@@ -81,6 +81,8 @@ Under **Plugins → Modmin**:
 ## Upgrading from 2.0.0 or earlier
 
 The settings are moved to a new format the first time NodeBB starts with this version. Managers can no longer give Moderate unless it is ticked under **Plugins → Modmin**, and new categories no longer make their creators moderators unless that setting is on.
+
+The first start also repairs what older versions left behind. Categories that were closed to everyone but their group are closed to the fediverse group too, which 2.0.0 left out. Categories that 1.3 linked to a group that isn't theirs are unlinked from it.
 
 ## Translations
 

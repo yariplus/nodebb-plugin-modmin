@@ -5,12 +5,12 @@
 
 	<div>
 		<label class="form-label" for="modmin-category">{{tx("modmin:select_category")}}</label>
-		<select id="modmin-category" class="form-select w-auto mw-100">
+		<select id="modmin-category" class="form-select w-auto mw-100" autocomplete="off">
 			{{{ if hasGlobal }}}
 			<option value="0" {{{ if isGlobal }}}selected{{{ end }}}>{{tx("modmin:global")}}</option>
 			{{{ end }}}
 			{{{ each categories }}}
-			<option value="{./cid}" {{{ if ./selected }}}selected{{{ end }}}>{{./level}}{./name}{{{ if ./disabled }}} {{tx("modmin:disabled")}}{{{ end }}}</option>
+			<option value="{./cid}" {{{ if ./selected }}}selected{{{ end }}}>{{./level}}{{stripTags(tx(./name))}}{{{ if ./disabled }}} {{tx("modmin:disabled")}}{{{ end }}}</option>
 			{{{ end }}}
 		</select>
 	</div>
@@ -68,7 +68,7 @@
 							</td>
 							{{{ each ./states }}}
 							<td class="text-center">
-								<input type="checkbox" class="form-check-input" autocomplete="off" data-privilege="{./privilege}" {{{ if ./state }}}checked{{{ end }}}>
+								<input type="checkbox" class="form-check-input" autocomplete="off" aria-label="{./member}: {./label}" data-privilege="{./privilege}" {{{ if ./state }}}checked{{{ end }}}>
 							</td>
 							{{{ end }}}
 						</tr>
@@ -106,7 +106,7 @@
 							</td>
 							{{{ each ./states }}}
 							<td class="text-center">
-								<input type="checkbox" class="form-check-input" autocomplete="off" data-privilege="{./privilege}" {{{ if ./state }}}checked{{{ end }}} {{{ if ./locked }}}disabled{{{ end }}}>
+								<input type="checkbox" class="form-check-input" autocomplete="off" aria-label="{./member}: {./label}" data-privilege="{./privilege}" {{{ if ./state }}}checked{{{ end }}} {{{ if ./locked }}}disabled{{{ end }}}>
 							</td>
 							{{{ end }}}
 						</tr>

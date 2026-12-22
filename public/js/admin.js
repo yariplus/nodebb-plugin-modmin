@@ -12,10 +12,24 @@ define('admin/plugins/modmin', ['settings', 'alerts'], function (settings, alert
     form.prop('inert', true)
     save.prop('disabled', true)
 
-    settings.load('modmin', form, function (err) {
-      if (err) return alerts.error(err)
-      form.prop('inert', false)
-      save.prop('disabled', false)
+    let loaded = false
+
+    function load () {
+      settings.load('modmin', form, function (err) {
+        if (err) return alerts.error(err)
+
+        loaded = true
+        form.prop('inert', false)
+        save.prop('disabled', false)
+      })
+    }
+
+    load()
+
+    // If the connection is lost before the settings arrive, they never do.
+    $(window).on('action:reconnected', function onReconnect () {
+      if (loaded || !$.contains(document, form[0])) return $(window).off('action:reconnected', onReconnect)
+      load()
     })
 
     // The daily limit is the form's only text input, so pressing Enter in it

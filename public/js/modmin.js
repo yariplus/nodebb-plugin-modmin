@@ -8,16 +8,23 @@ define('forum/modmin/category', [
 ], function (alerts, bootbox, autocomplete, iconSelect, translator) {
   const Modmin = {}
 
+  // Whether the category was changed with the keyboard, so the select should
+  // have the focus again on the next page.
+  let refocusSelect = false
+
   // The page being shown. The functions below get it as `page`, so a dialog or
   // a slow answer from an earlier page can't act on the category shown now.
   Modmin.init = function () {
     const data = ajaxify.data
-    const page = { el: $('#modmin'), cid: parseInt(data.cid, 10) || 0, data: data }
+    const page = { el: $('#modmin'), cid: parseInt(data.cid, 10) || 0, data: data, left: false }
 
-    $('#modmin-category').on('change', function () {
-      const selected = parseInt($(this).val(), 10)
-      ajaxify.go('modmin/category/' + (selected || ''))
+    // The page stays on the screen, and can be clicked, while the next one loads.
+    $(window).one('action:ajaxify.start', function () {
+      page.left = true
+      $(window).off('hashchange', openFromHash)
     })
+
+    initSelect(page)
 
     page.el.on('change', 'input[data-privilege]', function () {
       onPrivilegeChange(page, $(this))
@@ -27,20 +34,67 @@ define('forum/modmin/category', [
       const button = $(this)
       const action = actions[button.attr('data-action')]
 
+      if (page.left) return alerts.error('[[modmin:error_page_left]]')
+
       // Off until the dialog is open or the change is made, so a double click
       // doesn't do it twice.
       button.prop('disabled', true)
       Promise.resolve(action(page)).catch(alerts.error).finally(() => button.prop('disabled', false))
     })
 
-    if (window.location.hash === '#addCategory' && page.cid === 0) {
+    // Links to /modmin#addCategory open the dialog, also from this page. The
+    // hash is removed so the same link works again.
+    function openFromHash () {
+      if (window.location.hash !== '#addCategory' || page.cid !== 0) return
+
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
       actions.addCategory(page).catch(alerts.error)
     }
+
+    $(window).on('hashchange', openFromHash)
+    openFromHash()
+  }
+
+  // Opens the category picked in the select.
+  function initSelect (page) {
+    const select = $('#modmin-category')
+    let byKeyboard = false
+    let timer = null
+
+    function open () {
+      clearTimeout(timer)
+      timer = null
+
+      if (page.left) return
+
+      const selected = parseInt(select.val(), 10)
+      refocusSelect = byKeyboard && select.is(':focus')
+      ajaxify.go('modmin/category/' + (selected || ''))
+    }
+
+    // Arrow keys and typing a name change the value on every key press, so wait
+    // until the user has stopped before leaving the page.
+    function openSoon () {
+      clearTimeout(timer)
+      timer = setTimeout(open, 700)
+    }
+
+    select.on('pointerdown', () => { byKeyboard = false })
+    select.on('keydown', function () {
+      byKeyboard = true
+      if (timer) openSoon()
+    })
+    select.on('change', () => byKeyboard ? openSoon() : open())
+    select.on('blur', () => timer && open())
+
+    // A moment later, because NodeBB takes the focus away after loading a page.
+    if (refocusSelect) setTimeout(() => select.trigger('focus'), 0)
+    refocusSelect = false
   }
 
   // Whether the user is still on the page, and hasn't gone somewhere else.
   function isOpen (page) {
-    return $.contains(document, page.el[0])
+    return !page.left && $.contains(document, page.el[0])
   }
 
   function go (page, url) {
@@ -53,6 +107,10 @@ define('forum/modmin/category', [
 
   function emit (method, data) {
     return new Promise(function (resolve, reject) {
+      // Without a connection the message would be sent once it's back, even if
+      // the user has given up on it by then.
+      if (!socket.connected) return reject(new Error('[[modmin:error_offline]]'))
+
       // The answer never comes if the connection is lost before it.
       const onDisconnect = () => reject(new Error('[[modmin:error_disconnected]]'))
       socket.once('disconnect', onDisconnect)
@@ -87,17 +145,36 @@ define('forum/modmin/category', [
     modal.on('shown.bs.modal', () => left && close())
   }
 
+  // Shows a dialog and waits for the answer. `show` gets the callback and
+  // returns the dialog. The answer is null if it's closed without one.
+  function ask (page, show) {
+    return new Promise(function (resolve) {
+      const modal = show(resolve)
+
+      closeOnLeave(page, modal)
+      modal.on('hidden.bs.modal', () => resolve(null))
+    })
+  }
+
   async function confirm (page, key) {
     const [message] = await translate(key)
 
-    return await new Promise(resolve => closeOnLeave(page, bootbox.confirm(message, resolve)))
+    return await ask(page, callback => bootbox.confirm(message, callback))
   }
 
   function onPrivilegeChange (page, checkbox) {
     const row = checkbox.parents('tr')
     const state = checkbox.prop('checked')
 
-    checkbox.prop('disabled', true)
+    // One change at a time. The box isn't disabled meanwhile, since that would
+    // take the focus away from someone using the keyboard.
+    if (checkbox.data('saving') || page.left) {
+      checkbox.prop('checked', !state)
+      if (page.left) alerts.error('[[modmin:error_page_left]]')
+      return
+    }
+
+    checkbox.data('saving', true).addClass('opacity-50')
 
     emit('setPrivilege', {
       cid: page.cid,
@@ -108,7 +185,7 @@ define('forum/modmin/category', [
       checkbox.prop('checked', !state)
       alerts.error(err)
     }).finally(function () {
-      checkbox.prop('disabled', false)
+      checkbox.data('saving', false).removeClass('opacity-50')
     })
   }
 
@@ -136,7 +213,7 @@ define('forum/modmin/category', [
 
   // Adds an empty row for a user or group with no privileges here yet.
   // Nothing is saved until a box gets ticked.
-  function addRow (page, type, id, label) {
+  async function addRow (page, type, id, name) {
     const table = page.el.find('.modmin-privileges[data-type="' + type + '"]')
     const existing = table.find('tbody tr').filter(function () {
       return String($(this).attr('data-member')) === String(id)
@@ -147,13 +224,19 @@ define('forum/modmin/category', [
       return
     }
 
+    const locked = type === 'groups' && page.data.lockedGroups.includes(name)
     const columns = (page.data.privileges[type] || {}).columns || []
     const row = $('<tr>').attr('data-member', id)
+    const cell = $('<td class="modmin-member">').append($('<span>').text(name))
 
-    row.append($('<td class="modmin-member">').append(label))
+    if (locked) cell.append(' ', $('<span class="text-muted">').text((await translate('modmin:admins_only'))[0]))
+
+    row.append(cell)
     columns.forEach(function (column) {
       row.append($('<td class="text-center">').append(
-        $('<input type="checkbox" class="form-check-input" autocomplete="off">').attr('data-privilege', column.privilege)
+        $('<input type="checkbox" class="form-check-input" autocomplete="off">')
+          .attr({ 'data-privilege': column.privilege, 'aria-label': name + ': ' + column.label })
+          .prop('disabled', locked)
       ))
     })
 
@@ -165,7 +248,7 @@ define('forum/modmin/category', [
 
   actions.addUser = function (page) {
     return searchDialog(page, 'modmin:find_user', 'modmin:find_user_placeholder', autocomplete.user, function (item) {
-      addRow(page, 'users', item.user.uid, $('<span>').text(item.user.username))
+      addRow(page, 'users', item.user.uid, item.user.username)
     })
   }
 
@@ -175,7 +258,7 @@ define('forum/modmin/category', [
     }
 
     await searchDialog(page, 'modmin:find_group', 'modmin:find_group_placeholder', autocomplete.group, function (item) {
-      addRow(page, 'groups', item.group.name, $('<span>').text(item.group.name))
+      addRow(page, 'groups', item.group.name, item.group.name)
     })
   }
 
@@ -187,19 +270,21 @@ define('forum/modmin/category', [
   }
 
   actions.copyPrivilegesFrom = async function (page) {
-    const options = page.data.categories
-      .filter(category => category.cid !== page.cid)
-      .map(category => ({ text: category.name, value: String(category.cid) }))
+    // The same list as the select on the page, which shows what is a subcategory
+    // of what, and which ones are disabled.
+    const options = $('#modmin-category option').get()
+      .filter(option => option.value !== '0' && option.value !== String(page.cid))
+      .map(option => ({ text: option.text, value: option.value }))
 
     if (!options.length) throw new Error('[[modmin:error_no_other_categories]]')
 
     const [title] = await translate('modmin:copy_from_title')
-    const fromCid = await new Promise(resolve => closeOnLeave(page, bootbox.prompt({
+    const fromCid = await ask(page, callback => bootbox.prompt({
       title: title,
       inputType: 'select',
       inputOptions: options,
-      callback: resolve,
-    })))
+      callback: callback,
+    }))
 
     if (!fromCid) return
 
@@ -306,9 +391,24 @@ define('forum/modmin/category', [
       picked[this.id === 'category-color' ? 'color' : 'bgColor'] = true
     })
 
-    modal.find('#category-icon').on('click', function () {
-      iconSelect.init($(this).find('i'))
+    // In the name it does nothing by itself if the form has a second text field.
+    modal.find('#category-name').on('keydown', function (ev) {
+      if (ev.key !== 'Enter' || ev.originalEvent.isComposing) return
+      ev.preventDefault()
+      submit()
     })
+
+    modal.find('#category-icon').on('click', function () {
+      const button = $(this)
+
+      iconSelect.init(button.find('i'))
+
+      // The next dialog to close is the icon picker, or this one if the user
+      // has already left. Go back to where the keyboard was.
+      $(document).one('hidden.bs.modal', () => button.trigger('focus'))
+    })
+
+    modal.on('hidden.bs.modal', closeIconPicker)
 
     modal.on('shown.bs.modal', function () {
       modal.find('#category-name').trigger('focus')
@@ -317,9 +417,14 @@ define('forum/modmin/category', [
     })
   }
 
+  function closeIconPicker () {
+    $('.nbb-fa-icons').closest('.modal').modal('hide')
+  }
+
   function newCategoryData (page) {
     return {
       isNew: true,
+      closesWithGroup: page.data.closesWithGroup,
       isGroupAssigner: page.data.isGroupAssigner,
       showOwner: page.data.showOwner,
       name: '',
