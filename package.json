@@ -1,6 +1,6 @@
 {
   "name": "nodebb-plugin-modmin",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Let chosen users manage the privileges and settings of their own NodeBB categories.",
   "main": "library.js",
   "scripts": {
