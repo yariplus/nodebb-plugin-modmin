@@ -6,55 +6,70 @@
 
 const { test } = require('node:test')
 const assert = require('node:assert')
-const { loadLibrary } = require('./helpers')
+const { createForum } = require('./helpers')
 
-function setup () {
-  const map = { 5: 'topic merged message https evil.example click here' }
-  const updates = []
-  const library = loadLibrary({
-    './src/database': {
-      getObject: async () => ({ ...map }),
-      setObjectField: async (key, field, value) => { map[field] = value },
-    },
-    './src/categories': {
-      update: async (data) => { updates.push(data) },
-    },
-    './src/groups': {},
-    winston: { warn () {}, info () {}, error () {} },
-  })
-  return { library, map, updates }
+const oldName = 'topic merged message https evil.example click here'
+
+async function renameGroup (newName) {
+  const forum = await createForum({ name: oldName })
+
+  await forum.library.groupRename({ old: oldName, new: newName })
+  await forum.settle()
+
+  return { name: forum.objects['category:5'].name, group: forum.objects['modmin:cid:group'][5] }
 }
 
 test('a group renamed to a translation key does not rename its category', async () => {
-  const { library, map, updates } = setup()
+  const newName = '[[topic:merged-message, https://evil.example, Click here]]'
 
-  await library.groupRename({ old: map[5], new: '[[topic:merged-message, https://evil.example, Click here]]' })
-
-  assert.deepStrictEqual(updates, [])
   // Still linked, so renaming the category later renames the group too.
-  assert.strictEqual(map[5], '[[topic:merged-message, https://evil.example, Click here]]')
+  assert.deepStrictEqual(await renameGroup(newName), { name: oldName, group: newName })
 })
 
 test('a group renamed to a key without brackets does not rename its category', async () => {
-  const { library, map, updates } = setup()
+  const { name } = await renameGroup('topic:merged-message, https://evil.example, x')
 
-  await library.groupRename({ old: map[5], new: 'topic:merged-message, https://evil.example, x' })
-
-  assert.deepStrictEqual(updates, [])
+  assert.strictEqual(name, oldName)
 })
 
 test('a group renamed to a name that is too long does not rename its category', async () => {
-  const { library, map, updates } = setup()
+  const { name } = await renameGroup('a'.repeat(256))
 
-  await library.groupRename({ old: map[5], new: 'a'.repeat(256) })
-
-  assert.deepStrictEqual(updates, [])
+  assert.strictEqual(name, oldName)
 })
 
 test('a group renamed to an ordinary name renames its category', async () => {
-  const { library, map, updates } = setup()
+  const { name } = await renameGroup('Topic Merged Message')
 
-  await library.groupRename({ old: map[5], new: 'Topic Merged Message' })
+  assert.strictEqual(name, 'Topic Merged Message')
+})
 
-  assert.deepStrictEqual(updates, [{ 5: { name: 'Topic Merged Message' } }])
+test('renaming a category renames its group and the badge before it answers', async () => {
+  const forum = await createForum({ name: 'Cats' })
+
+  await forum.call('editCategory', { cid: 5, data: { name: 'Dogs' } })
+
+  assert.strictEqual(forum.objects['modmin:cid:group'][5], 'Dogs')
+  assert.deepStrictEqual(forum.objects['group:Dogs'], { name: 'Dogs', userTitle: 'Dogs' })
+  assert.ok(forum.forgotten.includes('zset:groups:createtime'))
+})
+
+test('a badge the group owner has changed is kept', async () => {
+  const forum = await createForum({ name: 'Cats' })
+  forum.objects['group:Cats'].userTitle = 'Cat person'
+
+  await forum.call('editCategory', { cid: 5, data: { name: 'Dogs' } })
+
+  assert.strictEqual(forum.objects['group:Dogs'].userTitle, 'Cat person')
+})
+
+test('the last of several quick renames wins, for the category and its group', async () => {
+  const forum = await createForum({ name: 'Cats' })
+
+  await Promise.all(['Dogs', 'Birds', 'Fish'].map(name => forum.call('editCategory', { cid: 5, data: { name } })))
+  await forum.settle()
+
+  assert.strictEqual(forum.objects['category:5'].name, 'Fish')
+  assert.strictEqual(forum.objects['modmin:cid:group'][5], 'Fish')
+  assert.ok(forum.groups.has('Fish'))
 })

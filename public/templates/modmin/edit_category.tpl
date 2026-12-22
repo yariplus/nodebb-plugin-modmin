@@ -2,11 +2,11 @@
 	<div class="row">
 		<div class="col-sm-6 col-12 mb-3">
 			<label class="form-label" for="category-name">{{tx("modmin:category_name")}}</label>
-			<input id="category-name" type="text" class="form-control" value="{name}">
+			<input id="category-name" type="text" class="form-control">
 		</div>
 		<div class="col-sm-6 col-12 mb-3">
 			<label class="form-label" for="category-description">{{tx("modmin:category_description")}}</label>
-			<input id="category-description" type="text" class="form-control" value="{description}">
+			<textarea id="category-description" class="form-control" rows="2"></textarea>
 		</div>
 		<div class="col-sm-4 col-12 mb-3">
 			<label class="form-label" for="category-bgColor">{{tx("modmin:category_bg_color")}}</label>
@@ -29,7 +29,7 @@
 				<input id="category-group" class="form-check-input" type="checkbox" checked>
 				<label class="form-check-label" for="category-group">{{tx("modmin:assign_group")}}</label>
 			</div>
-			<p class="form-text mb-2">{{tx("modmin:assign_group_help")}}</p>
+			<p class="form-text mb-2">{{{ if closesWithGroup }}}{{tx("modmin:assign_group_help_closed")}}{{{ else }}}{{tx("modmin:assign_group_help")}}{{{ end }}}</p>
 			<div class="form-check">
 				<input id="category-badge" class="form-check-input" type="checkbox" checked>
 				<label class="form-check-label" for="category-badge">{{tx("modmin:show_badge")}}</label>

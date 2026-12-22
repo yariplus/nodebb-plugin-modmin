@@ -8,38 +8,115 @@ define('forum/modmin/category', [
 ], function (alerts, bootbox, autocomplete, iconSelect, translator) {
   const Modmin = {}
 
-  let cid
+  // Whether the category was changed with the keyboard, so the select should
+  // have the focus again on the next page.
+  let refocusSelect = false
 
+  // The page being shown. The functions below get it as `page`, so a dialog or
+  // a slow answer from an earlier page can't act on the category shown now.
   Modmin.init = function () {
-    const page = $('#modmin')
+    const data = ajaxify.data
+    const page = { el: $('#modmin'), cid: parseInt(data.cid, 10) || 0, data: data, left: false }
 
-    cid = parseInt(ajaxify.data.cid, 10) || 0
-
-    $('#modmin-category').on('change', function () {
-      const selected = parseInt($(this).val(), 10)
-      ajaxify.go('modmin/category/' + (selected || ''))
+    // The page stays on the screen, and can be clicked, while the next one loads.
+    $(window).one('action:ajaxify.start', function () {
+      page.left = true
+      $(window).off('hashchange', openFromHash)
     })
 
-    page.on('change', 'input[data-privilege]', onPrivilegeChange)
+    initSelect(page)
 
-    page.on('click', '[data-action="addUser"]', Modmin.addUser)
-    page.on('click', '[data-action="addGroupRow"]', Modmin.addGroupRow)
-    page.on('click', '[data-action="copyToChildren"]', Modmin.copyToChildren)
-    page.on('click', '[data-action="copyPrivilegesFrom"]', Modmin.copyPrivilegesFrom)
-    page.on('click', '[data-action="addCategory"]', Modmin.addCategory)
-    page.on('click', '[data-action="addSubcategory"]', Modmin.addSubcategory)
-    page.on('click', '[data-action="editCategory"]', Modmin.editCategory)
-    page.on('click', '[data-action="addGroup"]', Modmin.addGroup)
-    page.on('click', '[data-action="deleteCategory"]', Modmin.deleteCategory)
+    page.el.on('change', 'input[data-privilege]', function () {
+      onPrivilegeChange(page, $(this))
+    })
 
-    if (window.location.hash === '#addCategory' && cid === 0) {
-      Modmin.addCategory()
+    page.el.on('click', '[data-action]', function () {
+      const button = $(this)
+      const action = actions[button.attr('data-action')]
+
+      if (page.left) return alerts.error('[[modmin:error_page_left]]')
+
+      // Off until the dialog is open or the change is made, so a double click
+      // doesn't do it twice.
+      button.prop('disabled', true)
+      Promise.resolve(action(page)).catch(alerts.error).finally(() => button.prop('disabled', false))
+    })
+
+    // Links to /modmin#addCategory open the dialog, also from this page. The
+    // hash is removed so the same link works again.
+    function openFromHash () {
+      if (window.location.hash !== '#addCategory' || page.cid !== 0) return
+
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+      actions.addCategory(page).catch(alerts.error)
     }
+
+    $(window).on('hashchange', openFromHash)
+    openFromHash()
+  }
+
+  // Opens the category picked in the select.
+  function initSelect (page) {
+    const select = $('#modmin-category')
+    let byKeyboard = false
+    let timer = null
+
+    function open () {
+      clearTimeout(timer)
+      timer = null
+
+      if (page.left) return
+
+      const selected = parseInt(select.val(), 10)
+      refocusSelect = byKeyboard && select.is(':focus')
+      ajaxify.go('modmin/category/' + (selected || ''))
+    }
+
+    // Arrow keys and typing a name change the value on every key press, so wait
+    // until the user has stopped before leaving the page.
+    function openSoon () {
+      clearTimeout(timer)
+      timer = setTimeout(open, 700)
+    }
+
+    select.on('pointerdown', () => { byKeyboard = false })
+    select.on('keydown', function () {
+      byKeyboard = true
+      if (timer) openSoon()
+    })
+    select.on('change', () => byKeyboard ? openSoon() : open())
+    select.on('blur', () => timer && open())
+
+    // A moment later, because NodeBB takes the focus away after loading a page.
+    if (refocusSelect) setTimeout(() => select.trigger('focus'), 0)
+    refocusSelect = false
+  }
+
+  // Whether the user is still on the page, and hasn't gone somewhere else.
+  function isOpen (page) {
+    return !page.left && $.contains(document, page.el[0])
+  }
+
+  function go (page, url) {
+    if (isOpen(page)) ajaxify.go(url)
+  }
+
+  function refresh (page) {
+    if (isOpen(page)) ajaxify.refresh()
   }
 
   function emit (method, data) {
     return new Promise(function (resolve, reject) {
+      // Without a connection the message would be sent once it's back, even if
+      // the user has given up on it by then.
+      if (!socket.connected) return reject(new Error('[[modmin:error_offline]]'))
+
+      // The answer never comes if the connection is lost before it.
+      const onDisconnect = () => reject(new Error('[[modmin:error_disconnected]]'))
+      socket.once('disconnect', onDisconnect)
+
       socket.emit('plugins.modmin.categories.' + method, data, function (err, result) {
+        socket.off('disconnect', onDisconnect)
         if (err) return reject(err)
         resolve(result)
       })
@@ -51,21 +128,56 @@ define('forum/modmin/category', [
     return Promise.all(keys.map(key => translator.translate('[[' + key + ']]')))
   }
 
-  function confirm (key) {
-    return translate(key).then(function ([message]) {
-      return new Promise(resolve => bootbox.confirm(message, resolve))
+  // Closes a dialog when the user leaves the page it's about, e.g. with the
+  // back button. Otherwise it would stay open on top of the next page.
+  function closeOnLeave (page, modal) {
+    let left = !isOpen(page)
+
+    const close = function () {
+      left = true
+      modal.modal('hide')
+    }
+
+    $(window).on('action:ajaxify.start', close)
+
+    modal.on('hidden.bs.modal', () => $(window).off('action:ajaxify.start', close))
+    // Bootstrap ignores the first try if the dialog is still opening.
+    modal.on('shown.bs.modal', () => left && close())
+  }
+
+  // Shows a dialog and waits for the answer. `show` gets the callback and
+  // returns the dialog. The answer is null if it's closed without one.
+  function ask (page, show) {
+    return new Promise(function (resolve) {
+      const modal = show(resolve)
+
+      closeOnLeave(page, modal)
+      modal.on('hidden.bs.modal', () => resolve(null))
     })
   }
 
-  function onPrivilegeChange () {
-    const checkbox = $(this)
+  async function confirm (page, key) {
+    const [message] = await translate(key)
+
+    return await ask(page, callback => bootbox.confirm(message, callback))
+  }
+
+  function onPrivilegeChange (page, checkbox) {
     const row = checkbox.parents('tr')
     const state = checkbox.prop('checked')
 
-    checkbox.prop('disabled', true)
+    // One change at a time. The box isn't disabled meanwhile, since that would
+    // take the focus away from someone using the keyboard.
+    if (checkbox.data('saving') || page.left) {
+      checkbox.prop('checked', !state)
+      if (page.left) alerts.error('[[modmin:error_page_left]]')
+      return
+    }
+
+    checkbox.data('saving', true).addClass('opacity-50')
 
     emit('setPrivilege', {
-      cid: cid,
+      cid: page.cid,
       member: row.attr('data-member'),
       privilege: checkbox.attr('data-privilege'),
       set: state,
@@ -73,11 +185,11 @@ define('forum/modmin/category', [
       checkbox.prop('checked', !state)
       alerts.error(err)
     }).finally(function () {
-      checkbox.prop('disabled', false)
+      checkbox.data('saving', false).removeClass('opacity-50')
     })
   }
 
-  async function searchDialog (titleKey, placeholderKey, search, onSelect) {
+  async function searchDialog (page, titleKey, placeholderKey, search, onSelect) {
     const [title, placeholder] = await translate(titleKey, placeholderKey)
     const input = $('<input class="form-control" autocomplete="off">').attr('placeholder', placeholder)
 
@@ -86,6 +198,8 @@ define('forum/modmin/category', [
       message: input,
       onEscape: true,
     })
+
+    closeOnLeave(page, modal)
 
     modal.on('shown.bs.modal', function () {
       input.trigger('focus')
@@ -99,8 +213,8 @@ define('forum/modmin/category', [
 
   // Adds an empty row for a user or group with no privileges here yet.
   // Nothing is saved until a box gets ticked.
-  function addRow (type, id, label) {
-    const table = $('#modmin .modmin-privileges[data-type="' + type + '"]')
+  async function addRow (page, type, id, name) {
+    const table = page.el.find('.modmin-privileges[data-type="' + type + '"]')
     const existing = table.find('tbody tr').filter(function () {
       return String($(this).attr('data-member')) === String(id)
     })
@@ -110,13 +224,19 @@ define('forum/modmin/category', [
       return
     }
 
-    const columns = (ajaxify.data.privileges[type] || {}).columns || []
+    const locked = type === 'groups' && page.data.lockedGroups.includes(name)
+    const columns = (page.data.privileges[type] || {}).columns || []
     const row = $('<tr>').attr('data-member', id)
+    const cell = $('<td class="modmin-member">').append($('<span>').text(name))
 
-    row.append($('<td class="modmin-member">').append(label))
+    if (locked) cell.append(' ', $('<span class="text-muted">').text((await translate('modmin:admins_only'))[0]))
+
+    row.append(cell)
     columns.forEach(function (column) {
       row.append($('<td class="text-center">').append(
-        $('<input type="checkbox" class="form-check-input" autocomplete="off">').attr('data-privilege', column.privilege)
+        $('<input type="checkbox" class="form-check-input" autocomplete="off">')
+          .attr({ 'data-privilege': column.privilege, 'aria-label': name + ': ' + column.label })
+          .prop('disabled', locked)
       ))
     })
 
@@ -124,54 +244,53 @@ define('forum/modmin/category', [
     row[0].scrollIntoView({ block: 'center' })
   }
 
-  Modmin.addUser = function () {
-    searchDialog('modmin:find_user', 'modmin:find_user_placeholder', autocomplete.user, function (item) {
-      addRow('users', item.user.uid, $('<span>').text(item.user.username))
+  const actions = {}
+
+  actions.addUser = function (page) {
+    return searchDialog(page, 'modmin:find_user', 'modmin:find_user_placeholder', autocomplete.user, function (item) {
+      addRow(page, 'users', item.user.uid, item.user.username)
     })
   }
 
-  Modmin.addGroupRow = function () {
-    if (!((ajaxify.data.privileges.groups || {}).columns || []).length) {
-      return alerts.error('[[modmin:error_no_group_privileges]]')
+  actions.addGroupRow = async function (page) {
+    if (!((page.data.privileges.groups || {}).columns || []).length) {
+      throw new Error('[[modmin:error_no_group_privileges]]')
     }
 
-    searchDialog('modmin:find_group', 'modmin:find_group_placeholder', autocomplete.group, function (item) {
-      addRow('groups', item.group.name, $('<span>').text(item.group.name))
+    await searchDialog(page, 'modmin:find_group', 'modmin:find_group_placeholder', autocomplete.group, function (item) {
+      addRow(page, 'groups', item.group.name, item.group.name)
     })
   }
 
-  Modmin.copyToChildren = function () {
-    confirm('modmin:confirm_copy_to_children').then(function (confirmed) {
-      if (!confirmed) return
+  actions.copyToChildren = async function (page) {
+    if (!await confirm(page, 'modmin:confirm_copy_to_children')) return
 
-      return emit('copyPrivilegesToChildren', { cid: cid }).then(function () {
-        alerts.success('[[modmin:privileges_copied]]')
-      })
-    }).catch(alerts.error)
+    await emit('copyPrivilegesToChildren', { cid: page.cid })
+    alerts.success('[[modmin:privileges_copied]]')
   }
 
-  Modmin.copyPrivilegesFrom = function () {
-    const options = ajaxify.data.categories
-      .filter(category => category.cid !== cid)
-      .map(category => ({ text: category.name, value: String(category.cid) }))
+  actions.copyPrivilegesFrom = async function (page) {
+    // The same list as the select on the page, which shows what is a subcategory
+    // of what, and which ones are disabled.
+    const options = $('#modmin-category option').get()
+      .filter(option => option.value !== '0' && option.value !== String(page.cid))
+      .map(option => ({ text: option.text, value: option.value }))
 
-    if (!options.length) return alerts.error('[[modmin:error_no_other_categories]]')
+    if (!options.length) throw new Error('[[modmin:error_no_other_categories]]')
 
-    translate('modmin:copy_from_title').then(function ([title]) {
-      bootbox.prompt({
-        title: title,
-        inputType: 'select',
-        inputOptions: options,
-        callback: function (fromCid) {
-          if (!fromCid) return
+    const [title] = await translate('modmin:copy_from_title')
+    const fromCid = await ask(page, callback => bootbox.prompt({
+      title: title,
+      inputType: 'select',
+      inputOptions: options,
+      callback: callback,
+    }))
 
-          emit('copyPrivilegesFrom', { toCid: cid, fromCid: parseInt(fromCid, 10) }).then(function () {
-            alerts.success('[[modmin:privileges_copied]]')
-            ajaxify.refresh()
-          }).catch(alerts.error)
-        },
-      })
-    })
+    if (!fromCid) return
+
+    await emit('copyPrivilegesFrom', { toCid: page.cid, fromCid: parseInt(fromCid, 10) })
+    alerts.success('[[modmin:privileges_copied]]')
+    refresh(page)
   }
 
   // <input type="color"> only takes #rrggbb.
@@ -184,8 +303,9 @@ define('forum/modmin/category', [
   }
 
   // Shows the category form. onSubmit gets the form values and returns a promise.
-  // If it rejects, the dialog stays open.
-  async function categoryDialog (titleKey, data, onSubmit) {
+  // If it rejects, the dialog stays open. When editing, only the values that were
+  // changed are sent, so that saving doesn't undo what someone else changed.
+  async function categoryDialog (page, titleKey, data, onSubmit) {
     const [title, cancel, save] = await translate(titleKey, 'modules:bootbox.cancel', 'modules:bootbox.confirm')
 
     const formData = Object.assign({}, data, {
@@ -193,77 +313,120 @@ define('forum/modmin/category', [
       bgColor: toColorInput(data.bgColor) || '#000000',
     })
 
-    app.parseAndTranslate('modmin/edit_category', formData, function (html) {
-      // If the picker couldn't show the old colour, only save it when a new one is picked.
-      const changed = { color: !!data.isNew, bgColor: !!data.isNew }
+    const html = await app.parseAndTranslate('modmin/edit_category', formData)
 
-      const modal = bootbox.dialog({
-        title: title,
-        message: html,
-        onEscape: true,
-        buttons: {
-          cancel: {
-            label: cancel,
-            className: 'btn-link',
-          },
-          save: {
-            label: save,
-            className: 'btn-primary',
-            callback: function () {
-              const button = modal.find('.modal-footer .btn-primary')
-              if (button.prop('disabled')) return false
+    // Filled in here because older NodeBB 4 versions translate the whole template,
+    // which would replace a translation key an admin used as the name.
+    html.find('#category-name').val(data.name)
+    html.find('#category-description').val(data.description)
 
-              const icon = modal.find('#category-icon i')
-              const values = {
-                name: modal.find('#category-name').val().trim(),
-                description: modal.find('#category-description').val().trim(),
-                icon: icon.attr('value') || '',
-              }
+    const readForm = () => ({
+      name: html.find('#category-name').val().trim(),
+      description: html.find('#category-description').val().trim(),
+      icon: html.find('#category-icon i').attr('value') || '',
+    })
 
-              if (changed.color) values.color = modal.find('#category-color').val()
-              if (changed.bgColor) values.bgColor = modal.find('#category-bgColor').val()
+    const before = readForm()
 
-              button.prop('disabled', true)
+    // If the picker couldn't show the old colour, only save it when a new one is picked.
+    const picked = { color: !!data.isNew, bgColor: !!data.isNew }
 
-              onSubmit({
-                group: modal.find('#category-group').prop('checked'),
-                userTitleEnabled: modal.find('#category-badge').prop('checked'),
-                owner: (modal.find('#category-owner').val() || '').trim(),
-                data: values,
-              }).then(function () {
-                modal.modal('hide')
-              }).catch(function (err) {
-                button.prop('disabled', false)
-                alerts.error(err)
-              })
-
-              return false
-            },
+    const modal = bootbox.dialog({
+      title: title,
+      message: html,
+      onEscape: true,
+      buttons: {
+        cancel: {
+          label: cancel,
+          className: 'btn-link',
+        },
+        save: {
+          label: save,
+          className: 'btn-primary',
+          callback: function () {
+            submit()
+            return false
           },
         },
-      })
+      },
+    })
 
-      modal.find('#category-color, #category-bgColor').on('input change', function () {
-        changed[this.id === 'category-color' ? 'color' : 'bgColor'] = true
-      })
+    closeOnLeave(page, modal)
 
-      modal.find('#category-icon').on('click', function () {
-        iconSelect.init($(this).find('i'))
-      })
+    function submit () {
+      const button = modal.find('.modal-footer .btn-primary')
+      if (button.prop('disabled')) return
 
-      modal.on('shown.bs.modal', function () {
-        modal.find('#category-name').trigger('focus')
+      const values = readForm()
 
-        if (modal.find('#category-owner').length) autocomplete.user(modal.find('#category-owner'))
+      if (!data.isNew) {
+        Object.keys(values).filter(key => values[key] === before[key]).forEach(key => delete values[key])
+      }
+
+      if (picked.color) values.color = html.find('#category-color').val()
+      if (picked.bgColor) values.bgColor = html.find('#category-bgColor').val()
+
+      button.prop('disabled', true)
+
+      onSubmit({
+        group: html.find('#category-group').prop('checked'),
+        userTitleEnabled: html.find('#category-badge').prop('checked'),
+        owner: (html.find('#category-owner').val() || '').trim(),
+        data: values,
+      }).then(function () {
+        modal.modal('hide')
+      }).catch(function (err) {
+        button.prop('disabled', false)
+        alerts.error(err)
       })
+    }
+
+    // Pressing Enter in the name submits the form, which would reload the page.
+    modal.find('#modmin-category-form').on('submit', function (ev) {
+      ev.preventDefault()
+      submit()
+    })
+
+    modal.find('#category-color, #category-bgColor').on('input change', function () {
+      picked[this.id === 'category-color' ? 'color' : 'bgColor'] = true
+    })
+
+    // In the name it does nothing by itself if the form has a second text field.
+    modal.find('#category-name').on('keydown', function (ev) {
+      if (ev.key !== 'Enter' || ev.originalEvent.isComposing) return
+      ev.preventDefault()
+      submit()
+    })
+
+    modal.find('#category-icon').on('click', function () {
+      const button = $(this)
+
+      iconSelect.init(button.find('i'))
+
+      // The next dialog to close is the icon picker, or this one if the user
+      // has already left. Go back to where the keyboard was.
+      $(document).one('hidden.bs.modal', () => button.trigger('focus'))
+    })
+
+    modal.on('hidden.bs.modal', closeIconPicker)
+
+    modal.on('shown.bs.modal', function () {
+      modal.find('#category-name').trigger('focus')
+
+      if (modal.find('#category-owner').length) autocomplete.user(modal.find('#category-owner'))
     })
   }
 
-  function newCategoryData () {
+  function closeIconPicker () {
+    $('.nbb-fa-icons').closest('.modal').modal('hide')
+  }
+
+  function newCategoryData (page) {
     return {
       isNew: true,
-      isGroupAssigner: ajaxify.data.isGroupAssigner,
-      showOwner: ajaxify.data.showOwner,
+      closesWithGroup: page.data.closesWithGroup,
+      isGroupAssigner: page.data.isGroupAssigner,
+      showOwner: page.data.showOwner,
       name: '',
       description: '',
       color: '#ffffff',
@@ -272,59 +435,59 @@ define('forum/modmin/category', [
     }
   }
 
-  Modmin.addCategory = function () {
-    categoryDialog('modmin:add_category', newCategoryData(), function (values) {
-      return emit('addCategory', Object.assign({ cid: 0 }, values)).then(function (result) {
-        alerts.success(result.disabled ? '[[modmin:category_added_awaiting]]' : '[[modmin:category_added]]')
-        ajaxify.go('modmin/category/' + result.cid)
-      })
+  actions.addCategory = function (page) {
+    return categoryDialog(page, 'modmin:add_category', newCategoryData(page), async function (values) {
+      const result = await emit('addCategory', Object.assign({ cid: 0 }, values))
+
+      alerts.success(result.disabled ? '[[modmin:category_added_awaiting]]' : '[[modmin:category_added]]')
+      go(page, 'modmin/category/' + result.cid)
     })
   }
 
-  Modmin.addSubcategory = function () {
-    categoryDialog('modmin:new_subcategory', newCategoryData(), function (values) {
-      return emit('addSubcategory', Object.assign({ cid: cid }, values)).then(function (result) {
-        alerts.success('[[modmin:subcategory_added]]')
-        ajaxify.go('modmin/category/' + result.cid)
-      })
+  actions.addSubcategory = function (page) {
+    return categoryDialog(page, 'modmin:new_subcategory', newCategoryData(page), async function (values) {
+      const result = await emit('addSubcategory', Object.assign({ cid: page.cid }, values))
+
+      alerts.success('[[modmin:subcategory_added]]')
+      go(page, 'modmin/category/' + result.cid)
     })
   }
 
-  Modmin.editCategory = function () {
-    const category = ajaxify.data.category
+  actions.editCategory = function (page) {
+    const category = page.data.category
 
-    if (!cid || !category) return
-
-    categoryDialog('modmin:edit_category', {
+    return categoryDialog(page, 'modmin:edit_category', {
       name: category.name,
       description: category.description,
       color: category.color,
       bgColor: category.bgColor,
-      icon: category.icon,
-    }, function (values) {
-      return emit('editCategory', { cid: cid, data: values.data }).then(function () {
-        alerts.success('[[modmin:category_edited]]')
-        ajaxify.refresh()
-      })
+      // NodeBB says 'hidden' when a category has no icon.
+      icon: category.icon === 'hidden' ? '' : category.icon,
+    }, async function (values) {
+      await emit('editCategory', { cid: page.cid, data: values.data })
+
+      alerts.success('[[modmin:category_edited]]')
+      refresh(page)
     })
   }
 
-  Modmin.addGroup = function () {
-    emit('addGroup', { cid: cid }).then(function () {
-      alerts.success('[[modmin:group_owned]]')
-      ajaxify.refresh()
-    }).catch(alerts.error)
+  actions.addGroup = async function (page) {
+    await emit('addGroup', { cid: page.cid })
+    alerts.success('[[modmin:group_owned]]')
+    refresh(page)
   }
 
-  Modmin.deleteCategory = function () {
-    confirm(ajaxify.data.deletePurges ? 'modmin:confirm_deletion' : 'modmin:confirm_disable').then(function (confirmed) {
-      if (!confirmed) return
+  actions.deleteCategory = async function (page) {
+    const purge = page.data.deletePurges
 
-      return emit('deleteCategory', { cid: cid }).then(function (result) {
-        alerts.success(result.purged ? '[[modmin:category_deleted]]' : '[[modmin:category_disabled]]')
-        ajaxify.go('modmin')
-      })
-    }).catch(alerts.error)
+    if (!await confirm(page, purge ? 'modmin:confirm_deletion' : 'modmin:confirm_disable')) return
+
+    const result = await emit('deleteCategory', { cid: page.cid, purge: purge })
+
+    alerts.success(result.purged ? '[[modmin:category_deleted]]' : '[[modmin:category_disabled]]')
+
+    // Without any category left to manage, there is no modmin page to show.
+    go(page, result.managesMore ? 'modmin' : '')
   }
 
   return Modmin

@@ -3,7 +3,7 @@
 
 	<div class="row m-0">
 		<div id="spy-container" class="col-12 px-0 mb-4" tabindex="0">
-			<form role="form" id="modmin-settings">
+			<form role="form" id="modmin-settings" autocomplete="off">
 				<p class="form-text">{{tx("modmin:config_about", modminUrl, privilegesUrl)}}</p>
 
 				<div class="mb-4">
@@ -99,7 +99,7 @@
 						<input id="modmin-force-owner" class="form-check-input" type="checkbox" name="force-owner">
 						<label for="modmin-force-owner" class="form-check-label">{{tx("modmin:config_force_owner")}}</label>
 					</div>
-					<p class="form-text">{{tx("modmin:config_assigner_exempt")}}</p>
+					<p class="form-text">{{tx("modmin:config_force_owner_help")}}</p>
 				</div>
 			</form>
 		</div>

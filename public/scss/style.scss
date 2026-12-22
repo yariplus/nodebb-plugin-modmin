@@ -1,6 +1,8 @@
-// Keep the user/group search suggestions above the dialog.
+// Keep the user/group search suggestions above the dialog, and on the screen.
 .ui-front.ui-autocomplete {
   z-index: 100002;
+  max-height: 40vh;
+  overflow-y: auto;
 }
 
 #modmin {
@@ -16,8 +18,16 @@
       white-space: normal;
     }
 
+    // Names stay in view when the table is wider than a phone's screen, and
+    // long ones wrap, so the boxes next to them can still be reached.
+    th:first-child,
     td.modmin-member {
-      white-space: nowrap;
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      min-width: 9rem;
+      max-width: 16rem;
+      overflow-wrap: anywhere;
     }
   }
 }

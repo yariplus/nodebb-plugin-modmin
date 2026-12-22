@@ -15,12 +15,15 @@ const Events = require.main.require('./src/events')
 const Notifications = require.main.require('./src/notifications')
 const SocketPlugins = require.main.require('./src/socket.io/plugins')
 const routeHelpers = require.main.require('./src/routes/helpers')
+const controllerHelpers = require.main.require('./src/controllers/helpers')
 const translator = require.main.require('./src/translator')
 const winston = require.main.require('winston')
 const nconf = require.main.require('nconf')
 const Meta = require.main.require('./src/meta')
 const slugify = require.main.require('./src/slugify')
+const utils = require.main.require('./src/utils')
 const Plugins = require.main.require('./src/plugins')
+const Cache = require.main.require('./src/cache')
 
 // Privileges added by this plugin (category and global).
 const ownPrivileges = [
@@ -42,6 +45,7 @@ const assignedGroupPrivileges = [
   'topics:read',
   'topics:create',
   'topics:reply',
+  'topics:crosspost',
   'topics:tag',
   'posts:edit',
   'posts:history',
@@ -82,6 +86,9 @@ const iconPattern = /^fa-[a-z0-9-]+(?: fa-[a-z0-9-]+)*$/
 // cid -> name of the group made for that category.
 const groupMapKey = 'modmin:cid:group'
 
+// Remembers which upgrades of older data have been done.
+const upgradesKey = 'modmin:upgrades'
+
 const notificationType = 'notificationType_modmin-new-category'
 
 // Core's category privilege map. It's shared with other plugins, so we also
@@ -90,6 +97,8 @@ let categoryPrivilegeMap = new Map()
 
 exports.load = async function ({ router }) {
   await migrateSettings()
+  await upgradeGroupLinks()
+  await cleanGroupLinks()
 
   routeHelpers.setupPageRoute(router, '/modmin', render)
   routeHelpers.setupPageRoute(router, '/modmin/category/:cid?/:slug?', render)
@@ -129,7 +138,9 @@ exports.adminHeader = async function (data) {
 }
 
 exports.notificationTypes = async function (data) {
-  data.privilegedTypes.push(notificationType)
+  // Only administrators get this notification. Core doesn't say whose settings
+  // are being shown, but it lists new registrations only for administrators.
+  if (data.privilegedTypes.includes('notificationType_new-register')) data.privilegedTypes.push(notificationType)
   return data
 }
 
@@ -171,26 +182,34 @@ async function getSettings () {
 
 // Pages
 
+// The categories a user can open on the modmin page. cid 0 is the global page,
+// used to create top-level categories.
+async function getManagedCids (uid) {
+  const cids = [0].concat((await Categories.getAllCidsFromSet('categories:cid')).map(cid => parseInt(cid, 10)))
+  const allowed = await areAdminOr('modmin', cids, uid)
+
+  return cids.filter((cid, index) => allowed[index])
+}
+
 async function render (req, res, next) {
   const uid = req.uid
-  const [isAdmin, settings, userSettings] = await Promise.all([
+
+  // Guests are asked to log in.
+  if (!(uid > 0)) return controllerHelpers.notAllowed(req, res)
+
+  const [isAdmin, settings, userSettings, cids] = await Promise.all([
     User.isAdministrator(uid),
     getSettings(),
     User.getSettings(uid),
+    getManagedCids(uid),
   ])
-
-  // cid 0 is the global page, used to create top-level categories.
-  let cids = [0].concat((await Categories.getAllCidsFromSet('categories:cid')).map(cid => parseInt(cid, 10)))
-
-  if (!isAdmin) {
-    const allowed = uid > 0 ? await PrivilegeHelpers.isAllowedTo('modmin', uid, cids) : []
-    cids = cids.filter((cid, index) => allowed[index])
-  }
 
   if (!cids.length) return next()
 
-  let cid = parseInt(req.params.cid, 10) || 0
-  if (!cids.includes(cid)) cid = cids[0]
+  const cid = req.params.cid ? parseInt(req.params.cid, 10) : cids[0]
+
+  // Don't show another category under this one's address.
+  if (!cids.includes(cid)) return controllerHelpers.redirect(res, '/modmin')
 
   const [isGroupAssigner, canDelete, categoriesData] = await Promise.all([
     isAdminOr('assigngroups', cid, uid),
@@ -219,13 +238,16 @@ async function render (req, res, next) {
     canDelete,
     canManageGroups,
     showOwner: isGroupAssigner || !settings.isOn('force-owner'),
+    // Whether a new category made here with a group is closed to everyone else.
+    closesWithGroup: cid > 0 || settings.isOn('rescind-defaults'),
+    lockedGroups: isAdmin ? [] : staffGroups,
     deletePurges: settings.isOn('delete-or-disable'),
   }
 
   if (cid) {
     data.category = categoriesData.find(category => category && category.cid === cid)
     data.privileges = await getPrivilegeTable(cid, isAdmin, canManageGroups, settings, language)
-    data.hasChildren = (await Categories.getChildrenCids(cid)).length > 0
+    data.hasChildren = (await Categories.getChildrenCids(cid)).some(childCid => cids.includes(parseInt(childCid, 10)))
   }
 
   res.render('modmin/category', data)
@@ -294,10 +316,11 @@ async function getPrivilegeTable (cid, isAdmin, withGroups, settings, language) 
     const rows = members.map(member => {
       // Staff groups are shown, but only admins can change them.
       const locked = idField === 'name' && !isAdmin && staffGroups.includes(member.name)
+      const name = member.username || member.name
 
       return {
         id: member[idField],
-        name: member.username || member.name,
+        name,
         uid: member.uid,
         username: member.username,
         displayname: member.displayname || member.username,
@@ -307,7 +330,13 @@ async function getPrivilegeTable (cid, isAdmin, withGroups, settings, language) 
         banned: !!member.banned,
         isPrivate: !!member.isPrivate,
         locked,
-        states: columns.map(({ privilege }) => ({ privilege, state: !!member.privileges[privilege], locked })),
+        states: columns.map(({ privilege, label }) => ({
+          privilege,
+          label,
+          member: name,
+          state: !!member.privileges[privilege],
+          locked,
+        })),
       }
     })
 
@@ -320,15 +349,32 @@ async function getPrivilegeTable (cid, isAdmin, withGroups, settings, language) 
   }
 }
 
-async function isAdminOr (privilege, cid, uid) {
-  if (!(uid > 0)) return false
+// For each cid, whether the user is an admin or has the privilege there.
+async function areAdminOr (privilege, cids, uid) {
+  // Before NodeBB 4.17, banned users keep the privileges given to them by name.
+  if (!(uid > 0) || await User.bans.isBanned(uid)) return cids.map(() => false)
 
   const [isAdmin, isAllowed] = await Promise.all([
     User.isAdministrator(uid),
-    PrivilegeHelpers.isAllowedTo(privilege, uid, [parseInt(cid, 10) || 0]),
+    PrivilegeHelpers.isAllowedTo(privilege, uid, cids),
   ])
 
-  return isAdmin || isAllowed[0]
+  return cids.map((cid, index) => isAdmin || isAllowed[index])
+}
+
+async function isAdminOr (privilege, cid, uid) {
+  return (await areAdminOr(privilege, [cid], uid))[0]
+}
+
+// The groups that let a user manage a category. Empty if they were also given
+// Manage Category by name, since they don't need the groups then.
+async function getManagingGroups (cid, uid) {
+  if (await Groups.isMember(uid, `cid:${cid}:privileges:modmin`)) return []
+
+  const groups = await Groups.getMembers(`cid:${cid}:privileges:groups:modmin`, 0, -1)
+  const isMember = await Groups.isMemberOfGroups(uid, groups)
+
+  return groups.filter((group, index) => isMember[index])
 }
 
 function notAuthorized () {
@@ -350,8 +396,13 @@ async function requireCategory (cid) {
   if (!cid || !await Categories.exists(cid)) throw invalidData()
 }
 
-function logEvent (socket, type, data) {
-  return Events.log({ type: `modmin-${type}`, uid: socket.uid, ip: socket.ip, ...data })
+// By now the change is made, so a problem here shouldn't look like it failed.
+async function logEvent (socket, type, data) {
+  try {
+    await Events.log({ type: `modmin-${type}`, uid: socket.uid, ip: socket.ip, ...data })
+  } catch (err) {
+    winston.error(`[modmin] Could not log an event: ${err.message}`)
+  }
 }
 
 // Only lets admins and managers of data.cid call the wrapped socket method.
@@ -393,6 +444,11 @@ async function setPrivilege (socket, { cid, member, privilege, set }) {
     member = String(member)
     if (Groups.isPrivilegeGroup(member) || !await Groups.exists(member)) throw invalidData()
     if (!isAdmin && staffGroups.includes(member)) throw new Error('[[modmin:error_staff_group]]')
+
+    if (!set && !isAdmin && privileges.includes('groups:modmin')) {
+      const groups = await getManagingGroups(cid, uid)
+      if (groups.length === 1 && groups[0] === member) throw new Error('[[modmin:error_revoke_self]]')
+    }
   } else {
     member = parseInt(member, 10)
     if (!(member > 0) || !await User.exists(member)) throw invalidData()
@@ -431,6 +487,7 @@ async function copyPrivileges (fromCid, toCid, privileges, uid, isAdmin) {
   const members = await Groups.getMembersOfGroups(sets)
   const from = members.slice(0, privileges.length)
   const to = members.slice(privileges.length)
+  const managingGroups = isAdmin ? [] : await getManagingGroups(toCid, uid)
 
   for (let i = 0; i < privileges.length; i++) {
     const privilege = privileges[i]
@@ -443,6 +500,10 @@ async function copyPrivileges (fromCid, toCid, privileges, uid, isAdmin) {
     if (!isAdmin && privilege.startsWith('groups:')) {
       give = give.filter(member => !staffGroups.includes(member))
       rescind = rescind.filter(member => !staffGroups.includes(member))
+
+      if (privilege === 'groups:modmin' && managingGroups.every(group => rescind.includes(group))) {
+        rescind = rescind.filter(member => !managingGroups.includes(member))
+      }
     } else if (!isAdmin && give.length) {
       const banned = await User.bans.isBanned(give)
       give = give.filter((member, index) => !banned[index])
@@ -460,9 +521,10 @@ async function copyPrivilegesToChildren (socket, { cid }) {
 
   await requireCategory(cid)
 
-  // Skip children the user doesn't manage.
+  // Skip children the user doesn't manage. Categories from other forums have a
+  // URL for a cid, and no privileges of their own.
   const copied = []
-  for (const childCid of await Categories.getChildrenCids(cid)) {
+  for (const childCid of (await Categories.getChildrenCids(cid)).filter(utils.isNumber)) {
     if (!await isAdminOr('modmin', childCid, uid)) continue
 
     await copyPrivileges(cid, parseInt(childCid, 10), privileges, uid, isAdmin)
@@ -493,28 +555,28 @@ async function copyPrivilegesFrom (socket, data) {
 }
 
 // Category fields from the dialog. Core trusts them since normally only admins
-// can set them, so we validate them here. `current` holds the category's saved
-// name and description: those are only checked if they change, so text an admin
-// wrote in the ACP doesn't block other edits.
-async function pickCategoryFields (data, current = {}) {
+// can set them, so we validate them here. When editing, `current` holds the
+// category's saved fields. The ones that stay the same are left out, so a value
+// an admin set in the ACP doesn't block other edits.
+async function pickCategoryFields (data, current) {
   const fields = {}
 
   if (!data || typeof data !== 'object') throw invalidData()
 
   categoryFields.forEach(field => {
-    if (typeof data[field] === 'string') fields[field] = data[field].trim()
+    if (typeof data[field] !== 'string') return
+
+    const value = data[field].trim()
+    if (!current || value !== String(current[field] || '').trim()) fields[field] = value
   })
 
-  const changed = field => fields.hasOwnProperty(field) && fields[field] !== current[field]
-
-  if (fields.hasOwnProperty('name') && !fields.name) throw new Error('[[modmin:error_name]]')
-
-  if (changed('name')) {
+  if (fields.hasOwnProperty('name')) {
+    if (!fields.name) throw new Error('[[modmin:error_name]]')
     if (fields.name.length > maxNameLength) throw new Error(`[[modmin:error_name_length, ${maxNameLength}]]`)
     if (looksLikeTranslation(fields.name)) throw new Error('[[modmin:error_name_translation]]')
   }
 
-  if (changed('description')) {
+  if (fields.description) {
     if (fields.description.length > maxDescriptionLength) throw new Error(`[[modmin:error_description_length, ${maxDescriptionLength}]]`)
     if (await hasTranslationTokens(fields.description)) throw new Error('[[modmin:error_description_translation]]')
   }
@@ -569,33 +631,48 @@ async function giveManagement (cid, uids, settings) {
   await Privileges.categories.give(privileges, cid, [...new Set(uids)])
 }
 
-// Creates the group for a new category. NodeBB won't let users, groups and
-// categories share a name, so the group has to be made before the category.
-// Returns an undo function for when creating the category fails.
-async function createGroup ({ name, ownerUid, userTitleEnabled }) {
-  checkNewGroupName(name)
-  if (await Meta.slugTaken(name)) throw new Error('[[modmin:group_exists]]')
+// Creates a category's group. Only call this and the functions below it from
+// inside inOrder, so nobody else can take the name in the meantime.
+async function createGroup ({ cid, name, ownerUid, userTitleEnabled }) {
+  await checkNewGroupName(name, cid)
+  if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
+
+  // NodeBB reserves the handle of an existing category.
+  if (await Meta.slugTaken(name)) throw new Error(cid ? '[[modmin:group_name_reserved]]' : '[[modmin:group_exists]]')
 
   await Groups.create({ name, ownerUid, userTitleEnabled: userTitleEnabled ? 1 : 0 })
 
-  return () => Groups.destroy([name])
+  // Before 4.17 NodeBB doesn't forget that the owner wasn't a member, if a
+  // group with this name existed earlier.
+  Groups.clearCache(ownerUid, [name])
 }
 
-// Throws if `name` isn't allowed as a category group name.
-function checkNewGroupName (name) {
-  // A group called e.g. cid:0:privileges:admin:settings would hand its members
-  // that privilege. Core's Groups.create allows it if nobody holds the
-  // privilege yet, so we block it ourselves.
-  if (Groups.isPrivilegeGroup(name)) throw new Error('[[error:invalid-group-name]]')
+// Names a category's group can't have, because NodeBB uses them for something
+// else: plain numbers, its built-in groups and its privilege lists. Not every
+// NodeBB version refuses them itself. A group that already has one is left alone.
+function isUnsafeGroupName (name) {
+  return /^-?\d+$/.test(name) || Groups.ephemeralGroups.includes(name) || Groups.isPrivilegeGroup(name)
+}
+
+// Throws if `name` isn't allowed as the name of this category's group.
+async function checkNewGroupName (name, cid) {
+  // NodeBB doesn't allow slashes, colons or names made only of symbols either,
+  // but its own error has no text.
+  if (isUnsafeGroupName(name) || /[/:]/.test(name) || !slugify(name)) throw new Error('[[modmin:error_group_name]]')
 
   Groups.validateGroupName(name)
+
+  // Another category's group may have had this name until a moment ago, with
+  // the hook below still waiting to update the link.
+  const links = Object.entries(await Database.getObject(groupMapKey) || {})
+  if (links.some(([linkedCid, group]) => group === name && linkedCid !== String(cid))) throw new Error('[[modmin:group_exists]]')
 }
 
 // Throws if the category's group can't be renamed to `name`.
-async function checkGroupRename (group, name) {
+async function checkGroupRename (group, name, cid) {
   if (group === name) return
 
-  checkNewGroupName(name)
+  await checkNewGroupName(name, cid)
 
   if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
 
@@ -606,8 +683,13 @@ async function checkGroupRename (group, name) {
 // Links a group to a category and gives it the usual member privileges.
 async function assignGroup ({ cid, name, rescindDefaults }) {
   await Privileges.categories.give(assignedGroupPrivileges, cid, name)
-  if (rescindDefaults) await Privileges.categories.rescind(Privileges.categories.getGroupPrivilegeList(), cid, defaultGroups)
+  if (rescindDefaults) await closeCategory(cid)
   await Database.setObjectField(groupMapKey, String(cid), name)
+}
+
+// Takes away the access NodeBB gives everyone by default.
+async function closeCategory (cid) {
+  await Privileges.categories.rescind(Privileges.categories.getGroupPrivilegeList(), cid, defaultGroups)
 }
 
 // Counts a new category against the user's daily limit. Admins and global
@@ -635,29 +717,36 @@ async function countCreation (uid, settings) {
   return uncount
 }
 
-// Creates a category, plus a group with the same name first if asked, and
-// counts it against the daily limit. Returns the category and a function that
-// deletes it all again.
-async function createCategory ({ fields, group, uid, settings }) {
-  const uncount = await countCreation(uid, settings)
-  let undoGroup = null
+// Creates a category and counts it against the daily limit. NodeBB won't let
+// users, groups and categories share a name, so the group, if there is one, has
+// to be made before the category. `prepare` gets the new cid, and does the rest
+// of what the category needs. If any of it fails, everything is deleted again.
+async function createCategory ({ fields, group, uid, settings, prepare }) {
+  const undo = [await countCreation(uid, settings)]
 
-  try {
-    if (group) undoGroup = await createGroup({ name: fields.name, ...group })
+  const create = async () => {
+    if (group) {
+      await createGroup({ name: fields.name, ...group })
+      undo.push(() => Groups.destroy([fields.name]))
+    }
 
     const category = await Categories.create(fields)
+    undo.push(() => Categories.purge(category.cid, uid))
 
-    return {
-      category,
-      undo: async () => {
-        await Categories.purge(category.cid, uid)
-        if (undoGroup) await undoGroup()
-        await uncount()
-      },
-    }
+    await prepare(category.cid)
+
+    if (group) await assignGroup({ cid: category.cid, name: fields.name, rescindDefaults: group.closed })
+
+    return category
+  }
+
+  try {
+    return await (group ? inOrder(create) : create())
   } catch (err) {
-    if (undoGroup) await undoGroup()
-    await uncount()
+    for (const step of undo.reverse()) {
+      await step().catch(err => winston.error(`[modmin] Could not undo creating a category: ${err.message}`))
+    }
+
     throw err
   }
 }
@@ -690,22 +779,25 @@ async function addCategory (socket, data) {
   const owner = await getOwner(data.owner, uid, isGroupAssigner || !settings.isOn('force-owner'))
   const disable = !isAdminOrGlobalMod && settings.isOn('disable-on-creation')
 
-  const { category } = await createCategory({
+  const category = await createCategory({
     fields: { ...fields, disabled: disable ? 1 : 0 },
-    group: withGroup ? { ownerUid: owner, userTitleEnabled } : null,
+    group: withGroup ? { ownerUid: owner, userTitleEnabled, closed: settings.isOn('rescind-defaults') } : null,
     uid,
     settings,
+    prepare: cid => giveManagement(cid, [uid, owner], settings),
   })
-
-  await giveManagement(category.cid, [uid, owner], settings)
-
-  if (withGroup) {
-    await assignGroup({ cid: category.cid, name: fields.name, rescindDefaults: settings.isOn('rescind-defaults') })
-  }
 
   await logEvent(socket, 'category-create', { cid: category.cid, name: category.name, owner, disabled: disable ? 1 : 0, group: withGroup ? 1 : 0 })
 
-  if (disable) {
+  if (disable) await notifyAdmins(category, uid)
+
+  return { cid: category.cid, disabled: disable }
+}
+
+// Asks the administrators to approve a new category. By now the category is
+// there, so a problem here is no reason to tell the user it couldn't be made.
+async function notifyAdmins (category, uid) {
+  try {
     const notification = await Notifications.create({
       type: 'modmin-new-category',
       bodyShort: translator.compile('modmin:new_category', category.name, category.cid),
@@ -715,9 +807,9 @@ async function addCategory (socket, data) {
     })
 
     await Notifications.pushGroup(notification, 'administrators')
+  } catch (err) {
+    winston.error(`[modmin] Could not notify the administrators about category ${category.cid}: ${err.message}`)
   }
-
-  return { cid: category.cid, disabled: disable }
 }
 
 async function addSubcategory (socket, data) {
@@ -737,47 +829,50 @@ async function addSubcategory (socket, data) {
   const withGroup = isGroupAssigner && !!data.group
   const owner = await getOwner(data.owner, uid, isGroupAssigner || !settings.isOn('force-owner'))
 
-  const { category, undo } = await createCategory({
+  const category = await createCategory({
     fields: { ...fields, parentCid: cid },
-    group: withGroup ? { ownerUid: owner, userTitleEnabled: !!data.userTitleEnabled } : null,
+    group: withGroup ? { ownerUid: owner, userTitleEnabled: !!data.userTitleEnabled, closed: true } : null,
     uid,
     settings,
+    prepare: async newCid => {
+      // The parent may have been disabled or deleted while this one was being
+      // made. A purge would move it to the top level, so delete it again.
+      if (!await Categories.exists(cid) || await isDisabled(cid)) throw new Error('[[modmin:error_parent_disabled]]')
+
+      await Categories.copyPrivilegesFrom(cid, newCid)
+      await giveManagement(newCid, [uid, owner], settings)
+    },
   })
-
-  // The parent may have been disabled or deleted while this one was being
-  // made. A purge would move it to the top level, so delete it again.
-  if (!await Categories.exists(cid) || await isDisabled(cid)) {
-    await undo()
-    throw new Error('[[modmin:error_parent_disabled]]')
-  }
-
-  // Copy the parent's privileges.
-  await Categories.copyPrivilegesFrom(cid, category.cid)
-  await giveManagement(category.cid, [uid, owner], settings)
-
-  if (withGroup) {
-    await assignGroup({ cid: category.cid, name: fields.name, rescindDefaults: true })
-  }
 
   await logEvent(socket, 'category-create', { cid: category.cid, parentCid: cid, name: category.name, owner, group: withGroup ? 1 : 0 })
 
   return { cid: category.cid }
 }
 
-async function editCategory (socket, data) {
-  await requireCategory(data.cid)
+async function editCategory (socket, { cid, data }) {
+  await requireCategory(cid)
 
-  const current = await Database.getObjectFields(`category:${data.cid}`, ['name', 'description'])
-  const fields = await pickCategoryFields(data.data, current)
+  const current = await Database.getObjectFields(`category:${cid}`, categoryFields)
+  const fields = await pickCategoryFields(data, current)
 
-  // The group gets renamed too, so the new name has to work as a group name.
+  if (!Object.keys(fields).length) return
+
   if (fields.name) {
-    const group = await Database.getObjectField(groupMapKey, String(data.cid))
-    if (group && await Groups.exists(group)) await checkGroupRename(group, fields.name)
+    await inOrder(async () => {
+      // The group gets renamed too, so the new name has to work as a group name.
+      const group = await getAssignedGroup(cid)
+      if (group) await checkGroupRename(group, fields.name, cid)
+
+      await Categories.update({ [cid]: fields })
+
+      // Wait for the group, or the page would still show its old name.
+      await renameAssignedGroup(cid)
+    })
+  } else {
+    await Categories.update({ [cid]: fields })
   }
 
-  await Categories.update({ [data.cid]: fields })
-  await logEvent(socket, 'category-edit', { cid: data.cid, ...fields })
+  await logEvent(socket, 'category-edit', { cid, ...fields })
 }
 
 // Makes the caller an owner of the category's group, creating it if needed.
@@ -788,26 +883,34 @@ async function addGroup (socket, { cid }) {
 
   if (!await isAdminOr('assigngroups', cid, uid)) throw notAuthorized()
 
-  const assigned = await Database.getObjectField(groupMapKey, String(cid))
+  await inOrder(async () => {
+    const assigned = await getAssignedGroup(cid)
 
-  if (assigned && await Groups.exists(assigned)) {
-    await Groups.join(assigned, uid)
-    await Groups.ownership.grant(uid, assigned)
-    await logEvent(socket, 'group-owner', { cid, group: assigned })
-    return
-  }
+    if (assigned) {
+      await Groups.join(assigned, uid)
+      await Groups.ownership.grant(uid, assigned)
+      await logEvent(socket, 'group-owner', { cid, group: assigned })
+      return
+    }
 
-  // No group yet. Only make one if the name is free. Never take over an
-  // unrelated group with the same name, and NodeBB reserves the category's handle.
-  const name = await Categories.getCategoryField(cid, 'name')
+    // No group yet. Only make one if the name is free. Never take over an
+    // unrelated group with the same name.
+    const [{ name, parentCid }, settings] = await Promise.all([
+      Categories.getCategoryFields(cid, ['name', 'parentCid']),
+      getSettings(),
+    ])
 
-  checkNewGroupName(name)
-  if (await Groups.exists(name)) throw new Error('[[modmin:group_exists]]')
-  if (await Meta.slugTaken(name)) throw new Error('[[modmin:group_name_reserved]]')
+    await createGroup({ cid, name, ownerUid: uid })
 
-  await Groups.create({ name, ownerUid: uid })
-  await assignGroup({ cid, name, rescindDefaults: true })
-  await logEvent(socket, 'group-create', { cid, group: name })
+    try {
+      await assignGroup({ cid, name, rescindDefaults: parentCid > 0 || settings.isOn('rescind-defaults') })
+    } catch (err) {
+      await Groups.destroy([name])
+      throw err
+    }
+
+    await logEvent(socket, 'group-create', { cid, group: name })
+  })
 }
 
 // Removes topics that were only crossposted into this category, so purging it
@@ -830,7 +933,10 @@ async function removeCrossposts (cid) {
   await Database.sortedSetRemove([`cid:${cid}:tids`, `cid:${cid}:tids:pinned`], foreign)
 }
 
-async function deleteCategory (socket, { cid }) {
+// Categories being purged right now.
+const purging = new Set()
+
+async function deleteCategory (socket, { cid, purge }) {
   const uid = socket.uid
 
   await requireCategory(cid)
@@ -843,27 +949,57 @@ async function deleteCategory (socket, { cid }) {
     User.isAdministrator(uid),
   ])
 
+  // `purge` is what the page told the user would happen. Don't delete the
+  // topics of someone who only agreed to hide the category.
+  if (typeof purge === 'boolean' && purge !== settings.isOn('delete-or-disable')) {
+    throw new Error('[[modmin:error_delete_changed]]')
+  }
+
   if (!settings.isOn('delete-or-disable')) {
     // Core doesn't hide children of a disabled category, so disable them as
     // well. That needs Delete Category in each of them, since an admin may
-    // have put someone else's category under this one.
-    if (!isAdmin && children.length) {
-      const allowed = await PrivilegeHelpers.isAllowedTo('deletecategories', uid, children.map(cid => parseInt(cid, 10)))
+    // have put someone else's category under this one. Categories from other
+    // forums, which have a URL for a cid, aren't ours to disable.
+    const ownChildren = children.filter(utils.isNumber).map(cid => parseInt(cid, 10))
+
+    if (!isAdmin && ownChildren.length) {
+      const allowed = await PrivilegeHelpers.isAllowedTo('deletecategories', uid, ownChildren)
       if (!allowed.every(Boolean)) throw new Error('[[modmin:error_children_not_yours]]')
     }
 
-    await Categories.update(Object.fromEntries([cid, ...children].map(cid => [cid, { disabled: 1 }])))
+    await Categories.update(Object.fromEntries([cid, ...ownChildren].map(cid => [cid, { disabled: 1 }])))
 
-    // Drop it from the user's list, same as if it had been deleted.
-    await Privileges.categories.rescind(['modmin'], cid, uid)
+    // Drop them from the user's list, same as if they had been deleted.
+    await Privileges.categories.rescind(['modmin'], [cid, ...ownChildren], uid)
 
-    await logEvent(socket, 'category-disable', { cid, children: children.join(',') })
+    await logEvent(socket, 'category-disable', { cid, children: ownChildren.join(',') })
 
-    return { purged: false }
+    return { purged: false, managesMore: await managesAny(uid) }
   }
 
   // Otherwise core would move the children to the top level.
   if (children.length) throw new Error('[[modmin:error_has_children]]')
+
+  // Purging twice at once would count the topics twice when lowering the
+  // forum's topic and post counts.
+  if (purging.has(cid)) throw new Error('[[modmin:error_already_deleting]]')
+  purging.add(cid)
+
+  try {
+    await purgeCategory(socket, cid)
+  } finally {
+    purging.delete(cid)
+  }
+
+  return { purged: true, managesMore: await managesAny(uid) }
+}
+
+async function managesAny (uid) {
+  return (await getManagedCids(uid)).length > 0
+}
+
+async function purgeCategory (socket, cid) {
+  const uid = socket.uid
 
   // Disable it while it's purged, which can take a while, so nobody can add a
   // subcategory in the meantime. Then make sure none slipped in before that.
@@ -880,51 +1016,91 @@ async function deleteCategory (socket, { cid }) {
   await removeCrossposts(cid)
   await Events.log({ type: 'category-purge', uid, ip: socket.ip, cid, name })
   await Categories.purge(cid, uid)
-
-  return { purged: true }
 }
 
 // Groups
 
-// Tracks renames we started, so the two hooks below don't trigger each other.
-const renaming = new Set()
+// Changes to a category's group run one at a time. Renaming a big group takes a
+// while, and someone may start another change to the same names meanwhile.
+let lastChange = Promise.resolve()
 
-// Rename the category's group when the category is renamed.
-exports.categoryUpdate = async function ({ cid, modified }) {
-  if (!modified || !modified.name || renaming.has(String(cid))) return
+function inOrder (change) {
+  const result = lastChange.then(change)
+  lastChange = result.catch(() => {})
+  return result
+}
 
-  renaming.add(String(cid))
+// The group made for a category, or null if it has none.
+async function getAssignedGroup (cid) {
+  const group = await Database.getObjectField(groupMapKey, String(cid))
 
+  // In 1.3, renaming a category to "administrators" linked it to that group.
+  if (!group || Groups.systemGroups.includes(group) || isUnsafeGroupName(group)) return null
+
+  return await Groups.exists(group) ? group : null
+}
+
+// Core keeps a list of all group names in its cache, and doesn't update it when
+// a group is renamed. Until it does, the group is missing from privilege tables.
+function forgetGroupNames () {
+  Cache.del('zset:groups:createtime')
+}
+
+// Renames made here, which the groupRename hook below should ignore. It can run
+// a while after the rename, when the old name may belong to another category.
+const ownRenames = new Set()
+
+// Gives a category's group the category's current name.
+async function renameAssignedGroup (cid) {
   try {
-    const group = await Database.getObjectField(groupMapKey, String(cid))
-    if (!group || group === modified.name) return
+    const [group, name] = await Promise.all([getAssignedGroup(cid), Categories.getCategoryField(cid, 'name')])
+    if (!group || !name || group === name) return
 
     // An admin can rename the category in the ACP to something the group can't
     // use. If so, the group just keeps its old name.
-    await checkGroupRename(group, modified.name)
-    await Groups.renameGroup(group, modified.name)
-    await Database.setObjectField(groupMapKey, String(cid), modified.name)
+    await checkGroupRename(group, name, cid)
+
+    const badge = await Database.getObjectField(`group:${group}`, 'userTitle')
+    const rename = JSON.stringify([group, name])
+
+    ownRenames.add(rename)
+
+    try {
+      await Groups.renameGroup(group, name)
+    } catch (err) {
+      ownRenames.delete(rename)
+      throw err
+    }
+
+    forgetGroupNames()
+
+    // Core does nothing if someone else renamed or deleted the group just now.
+    if (!await Groups.exists(name)) {
+      ownRenames.delete(rename)
+      return
+    }
+
+    await Database.setObjectField(groupMapKey, String(cid), name)
+    await renameBadge(name, group, badge)
   } catch (err) {
     winston.warn(`[modmin] Could not rename the group assigned to category ${cid}: ${err.message}`)
-  } finally {
-    renaming.delete(String(cid))
   }
 }
 
-// Rename the category when its group is renamed.
-exports.groupRename = async function (data) {
-  let cid
+// The badge starts out as the group's name. Leave it alone if the group's owner
+// has changed it.
+async function renameBadge (group, oldName, badge) {
+  if (badge === oldName) await Groups.setGroupField(group, 'userTitle', group)
+}
 
+// Renames the category when its group is renamed on the group's own page.
+async function renameAssignedCategory (oldName, newName) {
   try {
     const map = await Database.getObject(groupMapKey)
-    if (!map) return
+    const cid = Object.keys(map || {}).find(cid => map[cid] === oldName)
+    if (!cid) return
 
-    cid = Object.keys(map).find(cid => map[cid] === data.old)
-    if (!cid || renaming.has(cid)) return
-
-    renaming.add(cid)
-
-    await Database.setObjectField(groupMapKey, cid, data.new)
+    await Database.setObjectField(groupMapKey, cid, newName)
 
     // The group's owners can rename it from its own page, and they don't need
     // to manage the category. Core also skips its group name checks when the
@@ -932,31 +1108,113 @@ exports.groupRename = async function (data) {
     // can become "[[topic:merged-message, https://example.com, ...]]", which
     // themes show as a link. Only copy a name a manager could give the
     // category from the modmin page; otherwise the category keeps its name.
-    if (!isAllowedCategoryName(data.new)) {
-      winston.warn(`[modmin] Group "${data.old}" was renamed to a name categories can't use here, so category ${cid} keeps its name.`)
+    if (!isAllowedCategoryName(newName)) {
+      winston.warn(`[modmin] Group "${oldName}" was renamed to a name categories can't use here, so category ${cid} keeps its name.`)
       return
     }
 
-    await Categories.update({ [cid]: { name: data.new } })
+    await Categories.update({ [cid]: { name: newName } })
+    await renameBadge(newName, oldName, await Database.getObjectField(`group:${newName}`, 'userTitle'))
   } catch (err) {
-    winston.error(`[modmin] Could not rename the category assigned to group ${data.old}: ${err.message}`)
-  } finally {
-    if (cid) renaming.delete(cid)
+    winston.error(`[modmin] Could not rename the category assigned to group ${oldName}: ${err.message}`)
   }
+}
+
+// None of these hooks return a promise. They can fire while another change is
+// running, and would wait for each other if core waited for them.
+exports.categoryUpdate = function ({ cid, modified }) {
+  if (modified && modified.name) inOrder(() => renameAssignedGroup(cid))
+}
+
+exports.groupRename = function (data) {
+  forgetGroupNames()
+
+  if (ownRenames.delete(JSON.stringify([data.old, data.new]))) return
+
+  inOrder(() => renameAssignedCategory(data.old, data.new))
 }
 
 // Unlink a category and its group when either is deleted, so a new group with
 // the same name isn't mistaken for the category's group later.
-exports.categoryDelete = async function ({ cid }) {
-  await Database.deleteObjectField(groupMapKey, String(cid))
+exports.categoryDelete = function ({ cid }) {
+  inOrder(() => Database.deleteObjectField(groupMapKey, String(cid))).catch(logUnlinkError)
 }
 
-exports.groupsDestroy = async function ({ groups }) {
-  const map = await Database.getObject(groupMapKey)
-  if (!map) return
-
+exports.groupsDestroy = function ({ groups }) {
   const names = groups.map(group => group && group.name)
-  const cids = Object.keys(map).filter(cid => names.includes(map[cid]))
 
-  if (cids.length) await Database.deleteObjectFields(groupMapKey, cids)
+  inOrder(async () => {
+    const map = await Database.getObject(groupMapKey) || {}
+    const cids = Object.keys(map).filter(cid => names.includes(map[cid]))
+
+    // Its group may have been made again in the meantime.
+    const exists = await Promise.all(cids.map(cid => Groups.exists(map[cid])))
+    const gone = cids.filter((cid, index) => !exists[index])
+
+    if (gone.length) await Database.deleteObjectFields(groupMapKey, gone)
+  }).catch(logUnlinkError)
+}
+
+function logUnlinkError (err) {
+  winston.error(`[modmin] Could not unlink a category and its group: ${err.message}`)
+}
+
+// Removes links that lead nowhere: to deleted groups, from deleted categories,
+// and to a group that already belongs to another category. The hooks above
+// can't remove them while the plugin is off, and 1.3 left all three behind.
+async function cleanGroupLinks () {
+  const map = await Database.getObject(groupMapKey) || {}
+  const cids = Object.keys(map).sort((a, b) => a - b)
+  if (!cids.length) return
+
+  const [categoryExists, groupExists] = await Promise.all([
+    Categories.exists(cids),
+    Promise.all(cids.map(cid => Groups.exists(map[cid]))),
+  ])
+
+  const seen = new Set()
+  const stale = cids.filter((cid, index) => {
+    if (!categoryExists[index] || !groupExists[index] || seen.has(map[cid])) return true
+    seen.add(map[cid])
+    return false
+  })
+
+  if (stale.length) {
+    await Database.deleteObjectFields(groupMapKey, stale)
+    winston.info(`[modmin] Unlinked these categories from groups that aren't theirs: ${stale.join(', ')}`)
+  }
+}
+
+// Repairs what 1.3 and 2.0.0 left behind, once.
+async function upgradeGroupLinks () {
+  if (await Database.getObjectField(upgradesKey, 'group-links')) return
+
+  const map = await Database.getObject(groupMapKey) || {}
+  const userPrivileges = assignedGroupPrivileges.map(privilege => privilege.replace('groups:', ''))
+
+  for (const [cid, group] of Object.entries(map)) {
+    const has = async (group, privileges) => {
+      const names = privileges.map(privilege => `cid:${cid}:privileges:${privilege}`)
+      return (await Groups.isMemberOfGroups(group, names)).some(Boolean)
+    }
+
+    // 1.3 gave its groups the privileges meant for single users. Those do
+    // nothing for a group, and show up as a guest in the privilege table.
+    const from13 = await has(group, userPrivileges)
+    if (from13) await Privileges.categories.rescind(userPrivileges, cid, group)
+
+    // When 1.3 couldn't rename a group because the new name was taken, it linked
+    // the category to the group that had the name. That one has no privileges.
+    if (!from13 && !await has(group, assignedGroupPrivileges)) {
+      await Database.deleteObjectField(groupMapKey, cid)
+      continue
+    }
+
+    // 2.0.0 closed categories to everyone but their group, but forgot the
+    // fediverse group, so other forums could still read them.
+    const access = ['groups:find', 'groups:read']
+    if (!await has('registered-users', access) && !await has('guests', access)) await closeCategory(cid)
+  }
+
+  await Database.setObjectField(upgradesKey, 'group-links', 1)
 }
