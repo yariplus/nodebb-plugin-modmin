@@ -75,9 +75,10 @@ const staffGroups = [...new Set([
 // Category fields a manager is allowed to set.
 const categoryFields = ['name', 'description', 'color', 'bgColor', 'icon']
 
-// Category names and descriptions are shown on pages everyone loads, so keep them short.
+// These are shown on pages everyone loads, so keep them short.
 const maxNameLength = 255
 const maxDescriptionLength = 1000
+const maxIconLength = 100
 
 // How many categories a user can create in a day, unless the settings say otherwise.
 const defaultDailyLimit = 10
@@ -589,7 +590,7 @@ async function pickCategoryFields (data, current) {
     if (fields.hasOwnProperty(field) && !colorPattern.test(fields[field])) throw new Error('[[modmin:error_color]]')
   })
 
-  if (fields.icon && !iconPattern.test(fields.icon)) throw new Error('[[modmin:error_icon]]')
+  if (fields.icon && (fields.icon.length > maxIconLength || !iconPattern.test(fields.icon))) throw new Error('[[modmin:error_icon]]')
 
   return fields
 }
@@ -602,7 +603,11 @@ async function pickCategoryFields (data, current) {
 function looksLikeTranslation (name) {
   if (name.includes('[[') || name.includes(']]')) return true
 
-  return /^[^\s:,]+:\S+$/.test(name.split(',')[0].trim())
+  // NodeBB splits a key the same way, and ignores a second colon and what
+  // follows it. Keys never have spaces in them.
+  const [namespace, key] = name.split(',')[0].trim().split(':')
+
+  return [namespace, key].every(part => !!part && !/\s/.test(part))
 }
 
 // Whether a new name passes the same checks as a name typed on the modmin page.
