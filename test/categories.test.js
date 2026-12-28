@@ -94,3 +94,20 @@ test('the approval notification is offered to administrators only', async () => 
   assert.deepStrictEqual(await types([]), [])
   assert.ok((await types(['notificationType_new-register'])).includes('notificationType_modmin-new-category'))
 })
+
+test('a category disabled by a manager from a group leaves their list until it is enabled again', async () => {
+  // The manager only has this category, through a group.
+  const forum = await createForum({ name: 'Cats', admin: false, allowed: (privilege, cid) => Number(cid) === 5 })
+  assert(await forum.hasPage())
+
+  const { managesMore } = await forum.call('deleteCategory', { cid: 5, purge: false })
+  assert.strictEqual(managesMore, false)
+  assert.strictEqual(await forum.hasPage(), false)
+
+  await forum.update({ 5: { disabled: 0 } })
+  assert(await forum.hasPage())
+
+  // One that an administrator disabled stays on the list.
+  await forum.update({ 5: { disabled: 1 } })
+  assert(await forum.hasPage())
+})

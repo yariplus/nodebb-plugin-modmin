@@ -196,8 +196,28 @@ async function getSettings () {
 async function getManagedCids (uid) {
   const cids = [0].concat((await Categories.getAllCidsFromSet('categories:cid')).map(cid => parseInt(cid, 10)))
   const allowed = await areAdminOr('modmin', cids, uid)
+  const disabled = await getDisabledBy(uid)
 
-  return cids.filter((cid, index) => allowed[index])
+  return cids.filter((cid, index) => allowed[index] && !disabled.includes(cid))
+}
+
+// The categories a user disabled with Delete Category while they had Manage
+// Category through a group. That privilege isn't theirs to take away, so they
+// are remembered here, to keep them off the user's list.
+const disabledByKey = uid => `modmin:disabled-by:${uid}`
+
+// Categories that are enabled again, or gone, are forgotten. Administrators
+// always see every category.
+async function getDisabledBy (uid) {
+  const cids = Object.keys(await Database.getObject(disabledByKey(uid)) || {}).filter(utils.isNumber).map(cid => parseInt(cid, 10))
+  if (!cids.length || await User.isAdministrator(uid)) return []
+
+  const categories = await Categories.getCategoriesFields(cids, ['disabled'])
+  const isDisabled = cids.map((cid, index) => !!parseInt((categories[index] || {}).disabled, 10))
+  const outdated = cids.filter((cid, index) => !isDisabled[index])
+  if (outdated.length) await Database.deleteObjectFields(disabledByKey(uid), outdated.map(String))
+
+  return cids.filter((cid, index) => isDisabled[index])
 }
 
 async function render (req, res, next) {
@@ -1031,6 +1051,12 @@ async function deleteCategory (socket, { cid, purge }) {
 
     // Drop them from the user's list, same as if they had been deleted.
     await Privileges.categories.rescind(['modmin'], [cid, ...ownChildren], uid)
+
+    if (!isAdmin) {
+      const cids = [cid, ...ownChildren]
+      const viaGroup = await areAdminOr('modmin', cids, uid)
+      for (const cid of cids.filter((cid, index) => viaGroup[index])) await Database.setObjectField(disabledByKey(uid), String(cid), 1)
+    }
 
     await logEvent(socket, 'modmin-category-disable', { cid, children: ownChildren.join(',') })
 
