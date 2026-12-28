@@ -27,7 +27,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1))
 // A small forum in memory: a category (cid 5) and its group, with NodeBB's
 // habit of firing action hooks without waiting for them. Its socket methods
 // are called as an administrator.
-async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false, sets = {}, created = () => {}, config = {} }) {
+async function createForum ({ name, group = name, icon = 'fa-star', settings = {}, more = {}, moreGroups = [], members = {}, upgraded = true, cluster = false, sets = {}, created = () => {}, config = {}, admin = true, allowed = () => true }) {
   const objects = {
     'category:5': { cid: 5, name, description: 'About', icon, disabled: 0 },
     'modmin:cid:group': { 5: group },
@@ -47,12 +47,14 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
 
   const slugify = text => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
   const sockets = {}
+  const pages = {}
 
   const fakes = {
     nconf: { get: key => key === 'isCluster' ? cluster : '' },
     './src/user': {
-      isAdministrator: async () => true,
+      isAdministrator: async () => admin,
       isAdminOrGlobalMod: async () => true,
+      getSettings: async () => ({ userLang: 'en-GB' }),
       bans: { isBanned: async () => false },
     },
     './src/privileges': {
@@ -68,7 +70,8 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
         getGroupPrivilegeList: () => ['groups:find'],
       },
     },
-    './src/privileges/helpers': { isAllowedTo: async (privilege, uid, cids) => cids.map(() => true) },
+    './src/routes/helpers': { setupPageRoute: (router, route, render) => { pages[route] = render }, setupAdminPageRoute: () => {} },
+    './src/privileges/helpers': { isAllowedTo: async (privilege, uid, cids) => Array.isArray(cids) ? cids.map(cid => allowed(privilege, cid)) : allowed(privilege, cids) },
     './src/database': {
       getObject: async key => ({ ...objects[key] }),
       getObjectField: async (key, field) => (objects[key] || {})[field],
@@ -202,6 +205,13 @@ async function createForum ({ name, group = name, icon = 'fa-star', settings = {
     forgotten,
     joined,
     call: (method, data) => sockets.modmin.categories[method]({ uid: 1, ip: '127.0.0.1' }, data),
+    // Whether the user manages anything, and so gets the modmin page. The rest
+    // of the page needs more of NodeBB than there is here.
+    hasPage: async () => {
+      let passed = false
+      await pages['/modmin']({ uid: 1, params: {} }, {}, () => { passed = true }).catch(() => {})
+      return !passed
+    },
     // What NodeBB's own pages do.
     update: fakes['./src/categories'].update,
     renameGroup: fakes['./src/groups'].renameGroup,

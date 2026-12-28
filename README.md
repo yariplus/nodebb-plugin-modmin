@@ -77,7 +77,7 @@ Under **Plugins → Modmin**:
 - **User and group privileges managers can change**: see above.
 - **Make creators and owners moderators of their new categories**: see above.
 - **Most categories a user can create in a day**: see above. Leave it empty for 10, or set it to 0 for no limit.
-- **Delete categories instead of disabling them**: with this off, Delete Category only disables the category and its subcategories, and removes them from the manager's list. The manager needs Delete Category in every one of those subcategories. With it on, a category can only be deleted once it has no subcategories. Topics that were only crossposted into it are taken out of it first, so they stay in their own categories.
+- **Delete categories instead of disabling them**: with this off, Delete Category only disables the category and its subcategories, and removes them from the manager's list. If the manager has Manage Category through a group, they are back on the list once an administrator enables them again. The manager needs Delete Category in every one of those subcategories. With it on, a category can only be deleted once it has no subcategories. Topics that were only crossposted into it are taken out of it first, so they stay in their own categories.
 - **Creating top-level categories**: for users with the global Manage Category privilege, new categories can start disabled until an administrator approves them, always get a group, and so on. Administrators and users with the global Assign Groups privilege are not bound by most of these; the page says which.
 
 ## Upgrading from 2.0.0 or earlier
